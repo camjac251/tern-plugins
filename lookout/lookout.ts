@@ -3,7 +3,8 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import type { ExtensionAPI, ExtensionContext } from "@oh-my-pi/pi-coding-agent";
 import { spoken } from "./clock";
-import { type Ask, end, round, seen, show, take, watch } from "./engine";
+import { type Ask, end, round, seen, show, take, took, watch } from "./engine";
+import { cited } from "./github";
 import { runs, STATE, type Watch } from "./looks";
 import description from "./tool.md" with { type: "text" };
 
@@ -26,6 +27,7 @@ export default function lookout(pi: ExtensionAPI) {
 	let card = "";
 	let fresh = false; // a chat that just came up may have been opened for its news
 	let args = "";
+	let handing = false;
 	const file = (name: string) => path.join(STATE, "chats", `${name}.json`);
 
 	function present() {
@@ -50,12 +52,24 @@ export default function lookout(pi: ExtensionAPI) {
 		card = text;
 	}
 
-	function collect() {
-		if (!id || !(fresh || fs.existsSync(path.join(STATE, "mail", id)))) return;
+	async function collect() {
+		if (handing || !id || !(fresh || fs.existsSync(path.join(STATE, "mail", id)))) return;
 		fresh = false;
 		const { act, read } = take({ chat: id });
-		if (read) pi.sendMessage({ customType: "lookout", content: read, display: true, attribution: "agent" });
-		if (act) pi.sendUserMessage(act, { deliverAs: "followUp", attribution: "agent" });
+		if (read.text) {
+			pi.sendMessage({ customType: "lookout", content: read.text, display: true, attribution: "agent" });
+			took(read);
+		}
+		if (!act.text) return;
+		handing = true;
+		try {
+			await pi.sendUserMessage(act.text, { deliverAs: "followUp", attribution: "agent" });
+			took(act);
+		} catch {
+			took({ ids: act.ids, refused: true }); // such as while you stop the chat
+		} finally {
+			handing = false;
+		}
 	}
 
 	async function standIn() {
@@ -78,7 +92,7 @@ export default function lookout(pi: ExtensionAPI) {
 		present();
 		ctx.setInterval(() => {
 			present();
-			collect();
+			return collect();
 		}, MAIL);
 		ctx.setInterval(standIn, 30_000);
 	});
@@ -130,7 +144,9 @@ export default function lookout(pi: ExtensionAPI) {
 			const say = (text: string) => ({ content: [{ type: "text" as const, text }] });
 			if (what === "end") {
 				if (which === undefined) throw new Error("Give the id. show lists them.");
-				return say(`No longer watching ${end({ id: which })}.`);
+				const name = end({ id: which });
+				if (!name) throw new Error(`Nothing is watched under ${which}.`);
+				return say(`No longer watching ${name}.`);
 			}
 			if (what === "show") {
 				const [mine, others] = [true, false].map(own =>
@@ -141,10 +157,11 @@ export default function lookout(pi: ExtensionAPI) {
 				);
 				return say(`${mine ? `This chat watches:\n${mine}` : "This chat watches nothing."}${others && `\n\nOther chats watch:\n${others}`}`);
 			}
+			if (!ctx.sessionManager.getSessionFile()) throw new Error("This chat isn't saved, so it couldn't be told later.");
 			present();
 			const made = await watch({ ...ask, chat, cwd: ctx.cwd });
 			const tried = made.tried
-				? `\nIt ran just now with exit ${made.tried.exit}${made.tried.output ? `:\n${made.tried.output}` : " and no output."}`
+				? `\nIt ran just now with exit ${made.tried.exit}${made.tried.output ? `:\n${cited(made.tried.output)}` : " and no output."}`
 				: "";
 			if (!made.id) return say(`Nothing to wait for, it is so already: ${made.stands}${tried}\n${made.news.join("\n")}`);
 			return say(
@@ -162,10 +179,11 @@ export default function lookout(pi: ExtensionAPI) {
 			const lines = all.map(line);
 			const picked = all[lines.indexOf((await ctx.ui.select("Being watched", lines)) ?? "")];
 			if (!picked) return;
-			const act = await ctx.ui.select(picked.name, ["Look now", "Stop watching"]);
-			if (act === "Look now") await round({ now: true });
+			const act = await ctx.ui.select(picked.name, picked.sort === "time" ? ["Stop watching"] : ["Look now", "Stop watching"]);
+			if (act === "Look now") await round({ only: picked.id });
 			if (act === "Stop watching") end({ id: picked.id });
-			if (act) ctx.ui.notify(act === "Look now" ? "Looked at everything." : `No longer watching ${picked.name}.`, "info");
+			const now = show().find(one => one.id === picked.id);
+			if (act) ctx.ui.notify(act === "Stop watching" ? `No longer watching ${picked.name}.` : now ? line(now) : `${picked.name} is over.`, "info");
 		},
 	});
 }

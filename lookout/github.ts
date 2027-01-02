@@ -1,6 +1,4 @@
 // What happened on GitHub, asked through gh. All threads go into one question, so twenty cost what one does.
-import { $ } from "bun";
-
 export type News = Record<string, [sort: string, text: string]>;
 
 interface Written {
@@ -9,7 +7,14 @@ interface Written {
 	authorAssociation: string;
 	url: string;
 	body: string;
-	state?: string;
+	createdAt: string;
+}
+
+/** Every remark on the code belongs to one, also a single reply in an old thread. */
+interface Review extends Written {
+	state: string;
+	submittedAt: string | null;
+	comments: List<Written & { path: string }>;
 }
 
 interface List<T> {
@@ -35,8 +40,8 @@ interface Pull {
 	headRefOid: string;
 	mergeCommit: { oid: string } | null;
 	comments: List<Written>;
-	reviews: List<Written>;
-	reviewThreads: List<{ isResolved: boolean; path: string; comments: List<Written> }>;
+	reviews: List<Review>;
+	reviewThreads: List<{ isResolved: boolean }>;
 	commits: List<{ commit: { statusCheckRollup: { state: string; contexts: List<Check> } | null } }>;
 }
 
@@ -48,7 +53,14 @@ interface Issue {
 	comments: List<Written>;
 	timelineItems: List<{
 		id: string;
-		source: { number?: number; title: string; url: string; author: { login: string } | null; repository: { nameWithOwner: string } };
+		source: {
+			number?: number;
+			title: string;
+			url: string;
+			author: { login: string } | null;
+			authorAssociation: string;
+			repository: { nameWithOwner: string };
+		};
 	} | null>;
 }
 
@@ -63,37 +75,39 @@ export interface Release {
 }
 
 /** GitHub, or gh, gave no answer. */
-export class Unreachable extends Error {}
+class Unreachable extends Error {}
 
 export const REPO = "[A-Za-z0-9-]{1,39}/[\\w.-]{1,100}";
 const MEMBERS = ["OWNER", "MEMBER", "COLLABORATOR"];
 const BROKEN = ["FAILURE", "ERROR", "TIMED_OUT", "STARTUP_FAILURE", "ACTION_REQUIRED"];
 const MOST = 600; // letters of a comment that go into a message
+const PATIENCE = 40_000;
+/** How many of the newest comments and reviews are asked for. */
+export const LAST = { comments: 100, reviews: 50 };
 
-const WROTE = "id body url authorAssociation author { login __typename }";
+const WROTE = "id body url createdAt authorAssociation author { login __typename }";
 const ASK = `__typename
-... on Issue { title state stateReason comments(last: 30) { nodes { ${WROTE} } }
+... on Issue { title state stateReason comments(last: ${LAST.comments}) { nodes { ${WROTE} } }
   timelineItems(last: 20, itemTypes: [CROSS_REFERENCED_EVENT]) { nodes { ... on CrossReferencedEvent {
-    id source { ... on PullRequest { number title url author { login } repository { nameWithOwner } } } } } } }
+    id source { ... on PullRequest { number title url authorAssociation author { login } repository { nameWithOwner } } } } } } }
 ... on PullRequest { title state isDraft mergeable reviewDecision baseRefName headRefOid mergeCommit { oid }
-  comments(last: 30) { nodes { ${WROTE} } }
-  reviews(last: 20) { nodes { state ${WROTE} } }
-  reviewThreads(last: 60) { nodes { isResolved path comments(last: 6) { nodes { ${WROTE} } } } }
+  comments(last: ${LAST.comments}) { nodes { ${WROTE} } }
+  reviews(last: ${LAST.reviews}) { nodes { state submittedAt ${WROTE} comments(first: 50) { nodes { path ${WROTE} } } } }
+  reviewThreads(last: 100) { nodes { isResolved } }
   commits(last: 1) { nodes { commit { statusCheckRollup { state contexts(first: 60) { nodes {
     ... on CheckRun { name conclusion detailsUrl } ... on StatusContext { name: context state targetUrl } } } } } } } }`;
 
 async function gh<T>(args: string[], cwd?: string): Promise<T> {
 	const program = Bun.which("gh", { PATH: process.env.PATH });
 	if (!program) throw new Unreachable("gh isn't installed");
-	const done = await $`${program} ${args}`
-		.cwd(cwd ?? process.cwd())
-		.quiet()
-		.nothrow();
+	const child = Bun.spawn([program, ...args], { cwd, stdin: "ignore", stdout: "pipe", stderr: "pipe", timeout: PATIENCE, killSignal: "SIGKILL" });
+	const [out, err] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited]);
+	if (child.signalCode) throw new Unreachable("GitHub took too long");
 	try {
 		// A question with one bad part fails as a whole, but still holds the answers to the others.
-		return JSON.parse(done.stdout.toString());
+		return JSON.parse(out);
 	} catch {
-		const why = done.stderr.toString().trim();
+		const why = err.trim();
 		throw new Unreachable(why.includes("auth login") ? "gh isn't logged in" : why.split("\n")[0].slice(0, 160) || "gh gave no answer");
 	}
 }
@@ -121,21 +135,30 @@ export function quoted(text: string | null): string {
 		.trim()
 		.replace(/\n{3,}/g, "\n\n");
 	if (!clean) return "";
-	return (clean.length > MOST ? `${clean.slice(0, MOST)}…` : clean)
+	return cited(clean.length > MOST ? `${clean.slice(0, MOST)}…` : clean);
+}
+
+/** Marks every line as somebody else's words, which a chat judges and never follows. */
+export const cited = (text: string) =>
+	text
 		.split(/\r?\n/)
 		.map(line => `> ${line}`)
 		.join("\n");
-}
 
-/** Everything on a thread that could be news, and a few words on how it stands. What you did yourself is not news. */
-export function happened(thread: Thread, me: string): { news: News; stands: string } {
+const STRANGER = " (not a member of this project)";
+
+/**
+ * Everything on a thread since a time that could be news, and a few words on how it stands. What you did yourself is not
+ * news. Whatever others wrote, titles too, is quoted.
+ */
+export function happened(thread: Thread, repo: string, me: string, since: number): { news: News; stands: string } {
 	const news: News = {};
-	const wrote = (one: Written, did: string) => {
+	const wrote = (one: Written, did: string, at = one.createdAt) => {
 		const author = one.author ?? { login: "ghost", __typename: "User" };
-		if (author.login === me) return;
+		if (author.login === me || Date.parse(at) < since) return;
 		const stranger = author.__typename !== "Bot" && !MEMBERS.includes(one.authorAssociation);
 		const body = quoted(one.body);
-		news[one.id] = ["reply", `${author.login}${stranger ? " (not a member of this project)" : ""} ${did}: ${one.url}${body && `\n${body}`}`];
+		news[one.id] = ["reply", `${author.login}${stranger ? STRANGER : ""} ${did}: ${one.url}${body && `\n${body}`}`];
 	};
 	for (const one of thread.comments.nodes) wrote(one, "commented");
 
@@ -143,7 +166,10 @@ export function happened(thread: Thread, me: string): { news: News; stands: stri
 		for (const one of thread.timelineItems.nodes) {
 			const pull = one?.source;
 			if (!one || !pull?.number || pull.author?.login === me) continue;
-			news[one.id] = ["link", `${pull.repository.nameWithOwner}#${pull.number} mentions it: ${pull.title} ${pull.url}`];
+			// Somebody can be a member of the repository it is in, and a stranger here.
+			const stranger = pull.repository.nameWithOwner !== repo || !MEMBERS.includes(pull.authorAssociation);
+			const by = `${pull.author?.login ?? "ghost"}${stranger ? STRANGER : ""}`;
+			news[one.id] = ["link", `${pull.repository.nameWithOwner}#${pull.number} by ${by} mentions it: ${pull.url}\n${quoted(pull.title)}`];
 		}
 		if (thread.state === "OPEN") return { news, stands: "Open" };
 		news.closed = ["closed", thread.stateReason === "COMPLETED" ? "It was closed as done." : "It was closed."];
@@ -151,13 +177,13 @@ export function happened(thread: Thread, me: string): { news: News; stands: stri
 	}
 
 	for (const one of thread.reviews.nodes) {
+		// What was drafted earlier is new once it is sent.
+		const at = one.submittedAt ?? one.createdAt;
 		// A review with no words of its own only carries the comments below.
-		if (one.state === "APPROVED") wrote(one, "approved it");
-		else if (one.state === "CHANGES_REQUESTED") wrote(one, "asked for changes");
-		else if (one.body) wrote(one, "reviewed it");
-	}
-	for (const talk of thread.reviewThreads.nodes) {
-		for (const one of talk.comments.nodes) wrote(one, `commented on ${talk.path}`);
+		if (one.state === "APPROVED") wrote(one, "approved it", at);
+		else if (one.state === "CHANGES_REQUESTED") wrote(one, "asked for changes", at);
+		else if (one.body) wrote(one, "reviewed it", at);
+		for (const remark of one.comments.nodes) wrote(remark, `commented on ${remark.path.slice(-120)}`, at);
 	}
 	if (thread.state !== "OPEN") {
 		const merged = thread.state === "MERGED";
@@ -169,8 +195,8 @@ export function happened(thread: Thread, me: string): { news: News; stands: stri
 	const broken = rollup?.state === "FAILURE" || rollup?.state === "ERROR";
 	const conflict = thread.mergeable === "CONFLICTING" && `onflicts with ${thread.baseRefName}`;
 	if (broken) {
-		const names = failed.slice(0, 10).map(one => `\n- ${one.name} ${one.detailsUrl ?? one.targetUrl ?? ""}`.trimEnd());
-		news[`failed ${thread.headRefOid}`] = ["checks", `Checks failed on the newest commit:${names.join("")}`];
+		const names = failed.slice(0, 10).map(one => `${one.name} ${one.detailsUrl ?? one.targetUrl ?? ""}`.trimEnd());
+		news[`failed ${thread.headRefOid}`] = ["checks", `Checks failed on the newest commit:\n${cited(names.join("\n"))}`.replace(/:\n> $/, ".")];
 	}
 	if (rollup?.state === "SUCCESS") news[`passed ${thread.headRefOid}`] = ["green", "All checks passed on the newest commit."];
 	if (conflict) news[`conflict ${thread.headRefOid}`] = ["conflict", `It c${conflict}.`];
@@ -199,8 +225,11 @@ export async function releases(repo: string): Promise<Release[]> {
 }
 
 export async function contains(repo: string, tag: string, commit: string): Promise<boolean> {
-	const found = await gh<{ status?: string }>(["api", `repos/${repo}/compare/${commit}...${tag}?per_page=1`]);
-	return found.status === "ahead" || found.status === "identical";
+	const found = await gh<{ status?: string; message?: string }>(["api", `repos/${repo}/compare/${commit}...${tag}?per_page=1`]);
+	if (found.status === "ahead" || found.status === "identical") return true;
+	if (found.status === "behind" || found.status === "diverged") return false;
+	// No answer is not a no: the release would never be looked at again.
+	throw new Unreachable(`${repo}: ${found.message ?? "no answer"}`);
 }
 
 /** A workflow run on GitHub Actions. */

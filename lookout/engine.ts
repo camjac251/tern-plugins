@@ -8,6 +8,8 @@ import { following, moment, rhythm, span, spoken } from "./clock";
 import * as github from "./github";
 import { type Chat, chatOf, type Look, lookAt, next, openChats, STATE, type Watch } from "./looks";
 
+/** A folder here means that a chat is being opened right now. Chat History opens chats too, and looks here as well. */
+const OPENING = path.join(path.dirname(STATE), "tern-plugins/opening");
 /** What Up Next lists (see its README), and the folder where it puts what you press. */
 const SHOWN = path.join(path.dirname(STATE), "up-next/watching/lookout.json");
 const MINUTE = 60_000;
@@ -17,6 +19,10 @@ const LONGEST = 5 * MINUTE;
 const WAKES = 12; // a day, for one watch: more is a loop, not news
 const TRIES = 3; // looks in a row that didn't work before you hear about it
 const REOPEN = 3 * MINUTE; // what a chat gets to come up before it is opened again
+const REOPEN_MOST = 360 * MINUTE; // the longest it waits for that, after many times
+const AGAIN = 5 * MINUTE; // news omp refused, such as while you stopped the chat, comes back after this
+const SHORTEST = 5 * MINUTE; // for a rhythm that starts a chat
+const KEPT = 30 * 1440 * MINUTE; // how long what is over stays in the database
 const DEAF = 2 * MINUTE; // after which an open chat that hasn't taken its news can't hear it: it was started before Lookout
 const GITHUB = ["reply", "link", "checks", "green", "conflict", "merged", "closed", "release"];
 const USUAL = ["reply", "link", "checks", "conflict", "merged", "closed"];
@@ -127,13 +133,25 @@ function report(watch: Watch, text: string, wake: boolean, urgent: boolean) {
 /** Keeps what a look found. */
 function settle(watch: Watch, look: Look | string) {
 	const now = Date.now();
+	let over = false;
 	if (typeof look === "string") {
 		watch.tries++;
 		watch.stands = look.charAt(0).toUpperCase() + look.slice(1);
 		if (watch.tries === TRIES) report(watch, `I can't look at it: ${look}. I'll keep trying.`, false, true);
 		watch.due = now + Math.min(60, 2 ** watch.tries) * MINUTE;
-		return keep(watch);
+	} else over = found(watch, look, now);
+	if (watch.ends && !over) {
+		if (now >= watch.ends) {
+			over = true;
+			if (watch.count === 0) report(watch, `Nothing happened until ${spoken(watch.ends, now)}, so I stopped looking.`, Boolean(watch.task), true);
+		} else watch.due = Math.min(watch.due, watch.ends);
 	}
+	watch.live = !over;
+	keep(watch);
+}
+
+/** Passes on what is new, and says whether that was the last of it. */
+function found(watch: Watch, look: Look, now: number): boolean {
 	let fresh = Object.values(look.news);
 	watch.tries = 0;
 	watch.memory = look.memory;
@@ -145,7 +163,11 @@ function settle(watch: Watch, look: Look | string) {
 	}
 	watch.due = next(watch, look, now);
 	const once = !watch.again && watch.sort !== "thread" && !watch.rhythm;
-	let over = look.over || (once && fresh.length > 0) || watch.count >= (watch.times ?? Infinity);
+	const over =
+		look.over ||
+		(once && fresh.length > 0) ||
+		watch.count >= (watch.times ?? Infinity) ||
+		(watch.rhythm !== undefined && watch.due > (watch.ends ?? Infinity));
 	// The chat hasn't got to the last one yet, so this one would only pile up.
 	if (watch.rhythm && told("watch = ? AND state IN ('held', 'ready')", watch.id).length > 0) fresh = [];
 	if (fresh.length > 0) {
@@ -161,14 +183,7 @@ function settle(watch: Watch, look: Look | string) {
 		}
 		report(watch, text, wake, watch.sort !== "thread" || fresh.some(([sort]) => URGENT.includes(sort)));
 	}
-	if (watch.ends && !over) {
-		if (now >= watch.ends) {
-			over = true;
-			if (watch.count === 0) report(watch, `Nothing happened until ${spoken(watch.ends, now)}, so I stopped looking.`, Boolean(watch.task), true);
-		} else watch.due = Math.min(watch.due, watch.ends);
-	}
-	watch.live = !over;
-	keep(watch);
+	return over;
 }
 
 /** Hands over the news that is ready, and opens the closed chats that have to act on theirs. */
@@ -182,20 +197,21 @@ async function deliver() {
 		return waiting.filter(({ chat, wake }) => {
 			if (chatOf(chat)) fs.writeFileSync(path.join(STATE, "mail", chat), "");
 			else if (wake && reopens(chat) <= now) {
-				db().query("INSERT INTO opened VALUES (?1, ?2, 1) ON CONFLICT (chat) DO UPDATE SET at = ?2, tries = tries + 1").run(chat, now);
+				db().query("INSERT INTO opened VALUES (?1, ?2, 0) ON CONFLICT (chat) DO UPDATE SET at = ?2").run(chat, now);
 				return true;
 			}
 			return false;
 		});
 	});
-	for (const { chat } of shut) await bringUp(chat, false);
+	// Only a chat that was opened and didn't come up waits longer each time. Without Tern nothing was tried.
+	for (const { chat } of shut) if (await bringUp(chat, false)) db().query("UPDATE opened SET tries = tries + 1 WHERE chat = ?").run(chat);
 	publish();
 }
 
 /** When a closed chat may be opened (again): each time it didn't come up it gets longer. */
 function reopens(chat: string): number {
 	const last = db().query<{ at: number; tries: number }, [string]>("SELECT at, tries FROM opened WHERE chat = ?").get(chat);
-	return last ? last.at + REOPEN * 4 ** (last.tries - 1) : 0;
+	return last ? last.at + Math.min(REOPEN * 4 ** Math.max(0, last.tries - 1), REOPEN_MOST) : 0;
 }
 
 /** The chats Tern has in its tabs, also the ones that sleep there. Nothing when Tern doesn't say. */
@@ -223,13 +239,29 @@ async function tabs(tern: string): Promise<{ chat: string; block: number; asleep
 
 /**
  * Opens a closed chat in a new tab, or wakes it in the tab it sleeps in. Its news goes in once omp is up. A chat that is
- * open already stays as it is, because a second copy would write to the same file.
+ * open already stays as it is, because a second copy would write to the same file. Says whether Tern could be asked.
  */
-async function bringUp(chat: string, front: boolean) {
+async function bringUp(chat: string, front: boolean): Promise<boolean> {
+	const door = path.join(OPENING, chat);
+	fs.mkdirSync(OPENING, { recursive: true, mode: 0o700 });
+	try {
+		fs.mkdirSync(door);
+	} catch {
+		// Somebody else opens it, unless that was long ago and only the folder is left.
+		if (Date.now() - fs.statSync(door).mtimeMs < MINUTE) return false;
+	}
+	try {
+		return await openIn(chat, front);
+	} finally {
+		fs.rmSync(door, { recursive: true, force: true });
+	}
+}
+
+async function openIn(chat: string, front: boolean): Promise<boolean> {
 	const tern = Bun.which("tern", { PATH: process.env.PATH });
 	const omp = Bun.which("omp", { PATH: process.env.PATH });
 	const open = tern && (await tabs(tern));
-	if (!open || !omp) return;
+	if (!open || !omp) return false;
 	const there = open.find(one => chat.startsWith(one.chat));
 	let block = String(there?.block ?? "");
 	if (there?.asleep) await Bun.$`${tern} wake ${block}`.quiet().nothrow();
@@ -240,17 +272,21 @@ async function bringUp(chat: string, front: boolean) {
 		block = /"block":\s*(\d+)/.exec(made.stdout.toString())?.[1] ?? "";
 	}
 	if (front && block) await Bun.$`${tern} focus ${block}`.quiet().nothrow();
+	return true;
 }
 
 /** News in a few words: what happened, and the first thing that was said. */
 function brief(text: string): string {
 	const [first, second = ""] = text.split("\n");
 	const what = first.replace(/:? ?https?:\/\/\S+/g, "").replace(/:$/, "");
-	return (second.startsWith("> ") ? `${what.replace(/\.$/, "")}: ${second.slice(2)}` : what).slice(0, 200);
+	const said = second.replace(/ https?:\/\/\S+/g, "");
+	return (said.startsWith("> ") ? `${what.replace(/\.$/, "")}: ${said.slice(2)}` : what).slice(0, 200);
 }
 
-/** Writes what Up Next lists, and when there is something to do next. */
-function publish() {
+/** Writes what Up Next lists, and when there is something to do next. One program at a time, or an older answer could win. */
+const publish = () => change(list);
+
+function list() {
 	const now = Date.now();
 	// A chat that came up or is open takes its news within seconds. When it hasn't, it can't hear it, so you see it instead.
 	const unheard = told("state IN ('ready', 'told') AND (wake = 0 OR ready <= ?)", now - DEAF);
@@ -322,11 +358,12 @@ function otherChat(asked: string, mine: string): Pick<Watch, "sort" | "on" | "na
 	return { sort: "chat", on, name: title || "A chat" };
 }
 
-function timed(when: string, now: number): Pick<Watch, "rhythm" | "due"> {
+function timed(when: string, starts: boolean, now: number): Pick<Watch, "rhythm" | "due"> {
 	const beat = rhythm(when);
 	if (!beat && /^\s*every\b/i.test(when))
-		throw new Error('I don\'t know that rhythm. Examples: "every 2h", "every day 9:00", "every weekday 6pm", "every monday 10:00".');
-	if (beat && "length" in beat && beat.length < MINUTE) throw new Error("A rhythm can't be shorter than a minute.");
+		throw new Error('I don\'t know that rhythm. Examples: "every 2h", "every morning", "every day 9:00", "every weekday 6pm", "every monday 10:00".');
+	if (beat && "length" in beat && beat.length < (starts ? SHORTEST : MINUTE))
+		throw new Error(starts ? "A rhythm that starts you can't be shorter than 5 minutes." : "A rhythm can't be shorter than a minute.");
 	const due = beat ? following(beat, now) : moment(when, now);
 	if (!due) throw new Error('I don\'t know that time. Examples: "in 2h", "6pm", "tomorrow 9:00", "friday 10:00", "2026-12-24 09:00".');
 	if (due <= now) throw new Error("That time has passed.");
@@ -347,7 +384,7 @@ export async function watch(given: Ask): Promise<Made> {
 			? await target(on.trim(), cwd, chat)
 			: run !== undefined
 				? { sort: "command" as const, on: run, name: run.split("\n")[0].slice(0, 60) }
-				: { sort: "time" as const, on: when!, name: "" };
+				: { sort: "time" as const, on: when!.trim().toLowerCase().replace(/\s+/g, " "), name: "" };
 	const one: Watch = {
 		...what,
 		id: 0,
@@ -374,7 +411,7 @@ export async function watch(given: Ask): Promise<Made> {
 	if (!one.name) throw new Error("Say what the time is for, in task or name.");
 	const odd = one.news.filter(sort => !GITHUB.includes(sort));
 	if (odd.length > 0) throw new Error(`news can't be ${odd.join(", ")}. It can be: ${GITHUB.join(", ")}`);
-	if (when !== undefined) Object.assign(one, timed(when, now));
+	if (when !== undefined) Object.assign(one, timed(when, task !== undefined, now));
 	if (ask.check_every) {
 		one.pace = span(ask.check_every);
 		if (!one.pace || one.pace < 10_000) throw new Error('check_every is a length of time of at least 10 seconds, such as "5m".');
@@ -385,12 +422,15 @@ export async function watch(given: Ask): Promise<Made> {
 		one.ends = times ? undefined : moment(ends, now);
 		if (!times && !(one.ends && one.ends > now))
 			throw new Error('ends is a length or a time, such as "3d" or "friday 18:00", or "5 times" for a rhythm.');
+		if (one.rhythm && one.ends && one.due > one.ends) throw new Error("It would end before its first time.");
 	}
 	let tried: Look["tried"];
 	if (when === undefined) {
 		// Looking once shows whether it works at all, and what is old news.
-		const look = (await lookAt([one])).get(0);
-		if (!look || typeof look === "string") throw new Error(`I can't look at it: ${look}`);
+		const { promise, resolve } = Promise.withResolvers<Look | string>();
+		await lookAt([one], (_, look) => resolve(look));
+		const look = await promise;
+		if (typeof look === "string") throw new Error(`I can't look at it: ${look}`);
 		tried = look.tried;
 		const made = { name: one.name, stands: look.stands, next: "", changed: false, tried };
 		if (look.over || (run !== undefined && Object.keys(look.news).length > 0))
@@ -398,12 +438,19 @@ export async function watch(given: Ask): Promise<Made> {
 		one.memory = look.memory;
 		one.stands = look.stands;
 		if (look.name && !one.named) one.name = look.name;
-		one.due = next(one, look, now);
+		one.due = Math.min(next(one, look, now), one.ends ?? Infinity);
 	}
 	const same = change(() => {
-		const [old] = watches("live = 1 AND chat = ?", chat).filter(old => old.sort === one.sort && old.on === one.on && old.find === find);
+		// Two things can be due at the same time, and then only the name tells them apart.
+		const alike = watches("chat = ?", chat).filter(
+			old => old.sort === one.sort && old.on === one.on && old.find === find && (old.sort !== "time" || old.name === one.name),
+		);
+		const old = alike.find(one => one.live);
+		// Watching it anew is no way around the number of times it may start the chat in a day.
+		one.woke = (old ?? alike.at(-1))?.woke ?? [];
 		one.id = old?.id ?? Number(db().query("INSERT INTO watches (chat) VALUES (?)").run(chat).lastInsertRowid);
-		if (old) one.memory = old.memory;
+		if (old) one.made = old.made;
+		if (old?.notice === one.notice) one.memory = old.memory;
 		keep(one);
 		return Boolean(old);
 	});
@@ -416,57 +463,72 @@ export function show(): Watch[] {
 	return watches();
 }
 
-export function end({ id }: { id: number }): string {
-	const [one] = watches("live = 1 AND id = ?", id);
-	change(() => {
-		db().query("UPDATE watches SET live = 0 WHERE id = ?").run(id);
+/** Stops a watch and gives its name, or nothing when it was over already. What it found before that stays. */
+export function end({ id }: { id: number }): string | undefined {
+	const one = change(() => {
+		const [one] = watches("live = 1 AND id = ?", id);
+		if (!one) return undefined;
+		keep({ ...one, live: false });
 		db().query("DELETE FROM news WHERE watch = ?").run(id);
+		return one;
 	});
 	publish();
-	if (!one) throw new Error(`Nothing is watched under ${id}.`);
-	return one.name;
+	return one?.name;
 }
 
-/** Looks at everything that is due, and hands over what there is to tell. */
-export async function round({ now = false }: { now?: boolean } = {}) {
+/** Looks at everything that is due, or right away at only one, and hands over what there is to tell. */
+export async function round({ only }: { only?: number } = {}) {
 	const at = Date.now();
 	const due = change(() => {
-		const some = watches().filter(one => now || one.due <= at);
-		for (const { id } of some)
-			db()
-				.query("UPDATE watches SET due = ? WHERE id = ?")
-				.run(at + CLAIM, id);
+		// A time comes when it comes: looking at it early would use it up.
+		const some = watches().filter(one => (only === undefined ? one.due <= at : one.id === only && one.sort !== "time"));
+		for (const one of some) {
+			one.claim = crypto.randomUUID();
+			keep({ ...one, due: at + CLAIM });
+		}
+		db()
+			.query("DELETE FROM news WHERE state = 'done' AND at < ?")
+			.run(at - KEPT);
+		db()
+			.query("DELETE FROM watches WHERE live = 0 AND due < ? AND id NOT IN (SELECT watch FROM news)")
+			.run(at - KEPT);
 		return some;
 	});
-	const looks = await lookAt(due);
-	change(() => {
-		for (const one of due) {
-			const look = looks.get(one.id);
-			if (look !== undefined && watches("live = 1 AND id = ?", one.id).length > 0) settle(one, look);
-		}
-	});
+	await lookAt(due, (one, look) =>
+		change(() => {
+			const [now] = watches("live = 1 AND id = ?", one.id);
+			if (now?.claim === one.claim) settle(one, look);
+		}),
+	);
 	await deliver();
 }
 
-/** The news for an open chat, which is then told: what it has to act on, and what is only for you to read. */
-export function take({ chat }: { chat: string }): { act: string; read: string } {
+/** News for an open chat, and which it is. */
+interface Parcel {
+	text: string;
+	ids: number[];
+}
+
+/** What is ready for an open chat: what it has to act on, and what is only for you to read. It stays ready until `took`. */
+export function take({ chat }: { chat: string }): { act: Parcel; read: Parcel } {
 	const rows = change(() => {
-		const rows = told("chat = ? AND state = 'ready'", chat);
-		db().query("UPDATE news SET state = iif(wake, 'done', 'told') WHERE chat = ? AND state = 'ready'").run(chat);
 		db().query("DELETE FROM opened WHERE chat = ?").run(chat);
 		fs.rmSync(path.join(STATE, "mail", chat), { force: true });
-		return rows;
+		return told("chat = ? AND state = 'ready'", chat);
 	});
-	publish();
 	const found = new Map(watches("chat = ?", chat).map(one => [one.id, one]));
-	const say = (some: Told[]) =>
-		some
+	const say = (some: Told[]): Parcel => ({
+		ids: some.map(row => row.id),
+		text: some
 			.map(row => {
 				const one = found.get(row.watch)!;
 				const command = one.sort === "command";
 				// What is only for you to read says no more than the sidebar about a command: how it is written is no news.
 				const text = command && !row.wake ? row.text.split("\n\n").map(brief).join("\n\n") : row.text;
-				const lines = [row.wake ? `[Lookout] ${one.name}` : one.name, "", text];
+				// The title on GitHub is somebody else's words too.
+				const title = row.wake && !one.named && (one.sort === "thread" || one.sort === "run") && github.cited(one.name);
+				const lines = [row.wake ? `[Lookout] ${title ? one.on : one.name}` : one.name, "", text];
+				if (title) lines.splice(1, 0, title);
 				if (row.wake) {
 					if (command) lines.push(`Command: ${one.on}`);
 					lines.push("", `What you wanted done: ${one.task}`);
@@ -475,23 +537,40 @@ export function take({ chat }: { chat: string }): { act: string; read: string } 
 				}
 				return lines.join("\n");
 			})
-			.join("\n\n---\n\n");
+			.join("\n\n---\n\n"),
+	});
 	return { act: say(rows.filter(row => row.wake)), read: say(rows.filter(row => !row.wake)) };
 }
 
-/** Marks the news of one watch as done with, or what you were told in a chat you wrote in as read. */
+/** The chat has this news now. Refused, it comes back a little later. */
+export function took({ ids, refused = false }: { ids: number[]; refused?: boolean }) {
+	const some = `id IN (${ids.join()}) AND state = 'ready'`;
+	if (refused)
+		db()
+			.query(`UPDATE news SET state = 'held', ready = ? WHERE ${some}`)
+			.run(Date.now() + AGAIN);
+	else db().run(`UPDATE news SET state = iif(wake, 'done', 'told') WHERE ${some}`);
+	publish();
+}
+
+/** Marks what you were told as read: by one watch, or in a chat you wrote in. What a chat has to act on waits for it. */
 export function seen({ id = 0, chat = "" }: { id?: number; chat?: string }) {
-	const some = "UPDATE news SET state = 'done' WHERE state IN ('ready', 'told') AND (watch = ? OR (chat = ? AND wake = 0))";
+	const some = "UPDATE news SET state = 'done' WHERE wake = 0 AND state IN ('ready', 'told') AND (watch = ? OR chat = ?)";
 	if (db().query(some).run(id, chat).changes > 0) publish();
 }
 
-/** Opens the chat a watch belongs to. */
+/** Throws away what a chat should have acted on, because you said so. */
+export function drop({ id }: { id: number }) {
+	db().query("DELETE FROM news WHERE state IN ('held', 'ready') AND watch = ?").run(id);
+	publish();
+}
+
+/** Opens the chat a watch belongs to, which then takes its news itself. */
 async function open({ id }: { id: number }) {
 	const [one] = watches("id = ?", id);
-	if (one && !chatOf(one.chat)) await bringUp(one.chat, true);
-	// What the chat has to act on stays until it has it.
-	db().query("UPDATE news SET state = 'done' WHERE wake = 0 AND state IN ('ready', 'told') AND watch = ?").run(id);
-	publish();
+	if (!one) return;
+	if (chatOf(one.chat)) seen({ id });
+	else await bringUp(one.chat, true);
 }
 
 /** Gives omp the tool: a link to this add-on among omp's own. */
@@ -518,6 +597,8 @@ if (import.meta.main) {
 	else if (operation === "open") await open({ id });
 	else if (operation === "seen") seen({ id });
 	else if (operation === "end") end({ id });
+	else if (operation === "drop") drop({ id });
 	else if (operation === "hook") hook();
 	else throw new Error(`unknown operation: ${operation}`);
+	process.exit(); // also when something that was given up on is still open
 }

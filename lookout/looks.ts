@@ -42,9 +42,13 @@ export interface Watch {
 	stirred?: number;
 	/** When it started the chat in the last day. */
 	woke: number[];
+	/** The round that looks at it now. Changed meanwhile, it is not what that round looked at. */
+	claim?: string;
 }
 
 interface Memory {
+	/** When a thread was looked at last. */
+	at?: number;
 	known?: string[];
 	without?: string[];
 	mark?: string;
@@ -73,6 +77,8 @@ export interface Chat {
 const PAGE = 3_000_000;
 const KEPT = 100_000;
 const MINUTE = 60_000;
+const PATIENCE = 80_000; // for one look, so that one that hangs never holds up the others
+const SKEW = 10 * MINUTE; // how far GitHub's clock and this one may be apart
 
 export const STATE = path.join(process.env.XDG_STATE_HOME || path.join(os.homedir(), ".local/state"), "lookout");
 
@@ -103,7 +109,10 @@ export function openChats(): Map<string, Chat> {
 	return found;
 }
 
-const ENTITIES: Record<string, string> = { amp: "&", lt: "<", gt: ">", quot: '"', apos: "'", nbsp: " " };
+const ENTITIES = new Map(Object.entries({ amp: "&", lt: "<", gt: ">", quot: '"', apos: "'", nbsp: " ", rsquo: "’", ldquo: "“", rdquo: "”" }));
+const letter = (code: number) => (code <= 0x10ffff ? String.fromCodePoint(code) : " ");
+/** Typed quotes and printed ones are the same to somebody who looks for words. */
+const loose = (text: string) => text.toLowerCase().replace(/[‘’]/g, "'").replace(/[“”]/g, '"');
 
 /** A web page as the lines you would read. */
 function words(raw: string): string[] {
@@ -111,7 +120,9 @@ function words(raw: string): string[] {
 		.replace(/<(script|style|noscript|svg|head)\b[\s\S]*?<\/\1>/gi, " ")
 		.replace(/<(?:br|\/title|\/p|\/div|\/li|\/h\d|\/tr|\/td|\/section|\/article)\b[^>]*>/gi, "\n")
 		.replace(/<[^>]+>/g, " ")
-		.replace(/&(?:#(\d+)|(\w+));/g, (all, code, name) => (code ? String.fromCodePoint(Number(code)) : (ENTITIES[name] ?? all)))
+		.replace(/&(?:#(\d+)|#x([\da-f]+)|(\w+));/gi, (all, code, hex, name) =>
+			name ? (ENTITIES.get(name) ?? all) : letter(code ? Number(code) : Number.parseInt(hex, 16)),
+		)
 		.split("\n")
 		.map(line => line.replace(/\s+/g, " ").trim())
 		.filter(Boolean);
@@ -139,7 +150,7 @@ async function page({ on, find, memory }: Watch): Promise<Look> {
 	const raw = (await answer.text()).slice(0, PAGE);
 	const lines = raw.slice(0, 2000).includes("<") ? words(raw) : raw.split("\n");
 	if (find) {
-		const there = lines.join(" ").toLowerCase().includes(find.toLowerCase());
+		const there = loose(lines.join(" ")).includes(loose(find));
 		const text = `"${find}" is ${there ? "on" : "gone from"} the page now: ${on}`;
 		const news: github.News = memory.there !== undefined && memory.there !== there ? { [`${there} ${Date.now()}`]: ["page", text] } : {};
 		return { news, stands: `"${find}" is ${there ? "there" : "not there"}`, memory: { there } };
@@ -147,7 +158,7 @@ async function page({ on, find, memory }: Watch): Promise<Look> {
 	const text = lines.join("\n").slice(0, KEPT);
 	const changed = memory.text !== undefined && memory.text !== text;
 	return {
-		news: changed ? { [String(Date.now())]: ["page", `The page changed: ${on}\n${differs(memory.text ?? "", text)}`] } : {},
+		news: changed ? { [String(Date.now())]: ["page", `The page changed: ${on}\n${github.cited(differs(memory.text ?? "", text))}`] } : {},
 		stands: changed ? "Changed" : "No change yet",
 		memory: { text },
 	};
@@ -165,6 +176,15 @@ async function file({ on, memory }: Watch): Promise<Look> {
 	};
 }
 
+/** What a program writes, as far as it has come. */
+function gathered(stream: ReadableStream<Uint8Array>): { end: Promise<void>; text: () => string } {
+	const parts: Uint8Array[] = [];
+	const read = async () => {
+		for await (const part of stream) parts.push(part);
+	};
+	return { end: read(), text: () => Buffer.concat(parts).toString() };
+}
+
 async function command({ on, cwd, path: PATH, notice, memory }: Watch): Promise<Look> {
 	const child = Bun.spawn(["/bin/sh", "-c", on], {
 		cwd,
@@ -172,11 +192,27 @@ async function command({ on, cwd, path: PATH, notice, memory }: Watch): Promise<
 		stdin: "ignore",
 		stdout: "pipe",
 		stderr: "pipe",
-		timeout: MINUTE,
-		killSignal: "SIGKILL",
+		detached: true,
 	});
-	const [out, err, exit] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited]);
-	if (child.signalCode) throw new Error("the command took over a minute");
+	// Ends whatever the shell started too, which would otherwise go on and hold its output open.
+	const stop = () => {
+		try {
+			process.kill(-child.pid, "SIGKILL");
+		} catch {} // it all ended by itself
+	};
+	let late = false;
+	const timer = setTimeout(() => {
+		late = true;
+		stop();
+	}, MINUTE);
+	const [outs, errs] = [gathered(child.stdout), gathered(child.stderr)];
+	const exit = await child.exited;
+	clearTimeout(timer);
+	stop();
+	// What made itself independent, such as a shared ssh connection, can still hold it open.
+	await Promise.race([Promise.all([outs.end, errs.end]), Bun.sleep(1000)]);
+	if (late) throw new Error("the command took over a minute");
+	const [out, err] = [outs.text(), errs.text()];
 	if (exit === 126 || exit === 127) throw new Error(`the command can't run: ${err.trim().slice(-200)}`);
 	// Else a check that broke would look like one that has nothing to tell yet, forever.
 	if (notice === "passes" && exit > 1 && err.trim()) throw new Error(`the command ended with ${exit}: ${err.trim().slice(-200)}`);
@@ -208,7 +244,7 @@ async function run({ on }: Watch): Promise<Look> {
 	const [owner, repo, number] = on.split("/");
 	const { over, stands, title } = await github.run(`${owner}/${repo}`, number);
 	const news: github.News = over
-		? { over: ["run", `The run "${title}" ended with ${stands}: https://github.com/${owner}/${repo}/actions/runs/${number}`] }
+		? { over: ["run", `The run ended with ${stands}: https://github.com/${owner}/${repo}/actions/runs/${number}\n${github.quoted(title)}`] }
 		: {};
 	return { news, stands: stands[0].toUpperCase() + stands.slice(1), memory: {}, over, name: title };
 }
@@ -232,14 +268,20 @@ async function time({ due, rhythm }: Watch): Promise<Look> {
 	return { news: { [due]: ["time", `It's ${spoken(now, now)}${late}.`] }, stands: "", memory: {}, over: !rhythm };
 }
 
-async function thread({ on, news: wants, memory }: Watch, found: github.Thread | null, me: string): Promise<Look> {
+async function thread({ on, news: wants, memory, made }: Watch, found: github.Thread | null, me: string): Promise<Look> {
 	if (!found) throw new Error(`${on} isn't there, or you can't see it`);
-	const { news, stands } = github.happened(found, me);
 	const [repo, number] = on.split("#");
+	const { news, stands } = github.happened(found, repo, me, made - SKEW);
+	const lists = { comments: found.comments.nodes, reviews: found.__typename === "PullRequest" ? found.reviews.nodes : [] };
+	for (const kind of ["comments", "reviews"] as const) {
+		const [oldest] = lists[kind];
+		if (memory.at && lists[kind].length >= github.LAST[kind] && Date.parse(oldest.createdAt) > memory.at)
+			news[`gap ${oldest.id}`] = ["reply", "More was written than I can list here. Read the whole thread."];
+	}
 	const look: Look = {
 		news: {},
 		stands,
-		memory: { known: [...new Set([...(memory.known ?? []), ...Object.keys(news)])].slice(-3000) },
+		memory: { at: Date.now(), known: [...new Set([...(memory.known ?? []), ...Object.keys(news)])].slice(-3000) },
 		over: found.state !== "OPEN",
 		name: `#${number} ${found.title}`,
 	};
@@ -263,6 +305,9 @@ async function thread({ on, news: wants, memory }: Watch, found: github.Thread |
 		}
 		look.memory.without = [...without];
 	}
+	// Nothing ends without a word, such as one you only wanted to hear about once it is merged.
+	const end = news.merged ?? news.closed;
+	if (look.over && end && !look.news.merged && !look.news.closed && !look.news.release) look.news.over = end;
 	return look;
 }
 
@@ -287,15 +332,14 @@ export function next(watch: Watch, look: Look, now: number): number {
 	return now + (quiet < 1440 * MINUTE ? 3 : 10) * MINUTE;
 }
 
-/** Looks at many things at once. One that didn't work gives the reason instead. */
-export async function lookAt(watches: Watch[]): Promise<Map<number, Look | string>> {
-	const results = new Map<number, Look | string>();
+/** Looks at many things at once, and passes on each as soon as it is known. One that didn't work gives the reason instead. */
+export async function lookAt(watches: Watch[], found: (watch: Watch, look: Look | string) => void): Promise<void> {
 	const keep = async (watch: Watch, look: () => Promise<Look>) => {
-		try {
-			results.set(watch.id, await look());
-		} catch (err) {
-			results.set(watch.id, err instanceof Error ? err.message : String(err));
-		}
+		const { promise, reject } = Promise.withResolvers<never>();
+		const timer = setTimeout(() => reject(new Error("it took too long")), PATIENCE);
+		const result = await Promise.race([look(), promise]).catch(err => (err instanceof Error ? err.message : String(err)));
+		clearTimeout(timer);
+		found(watch, result);
 	};
 	const asked = watches.filter(one => one.sort === "thread");
 	const jobs = watches.map(one => (one.sort === "thread" ? undefined : keep(one, () => LOOKS[one.sort as Exclude<Sort, "thread">](one))));
@@ -305,5 +349,4 @@ export async function lookAt(watches: Watch[]): Promise<Map<number, Look | strin
 		jobs.push(...some.map((one, k) => keep(one, async () => thread(one, (await answer).found[k], (await answer).me))));
 	}
 	await Promise.all(jobs);
-	return results;
 }

@@ -3,7 +3,8 @@ export type Rhythm = { length: number } | { days: number[]; at: Clock };
 type Clock = [hour: number, minute: number];
 
 const UNITS: Record<string, number> = { s: 1e3, m: 6e4, h: 36e5, d: 864e5, w: 6048e5 };
-const PIECE = /(\d+)\s*(s|m|h|d|w)[a-z]*/g;
+// Whole words only: a month or a morning is not a minute.
+const PIECE = /(\d+)\s*(s(?:ec(?:ond)?s?)?|m(?:in(?:ute)?s?)?|h(?:(?:ou)?rs?)?|d(?:ays?)?|w(?:(?:ee)?ks?)?)(?![a-z])/g;
 const DAYS = ["sunday", "monday", "tuesday", "wednesday", "thursday", "friday", "saturday"];
 const MORNING: Clock = [9, 0]; // for a day without a time
 
@@ -13,7 +14,7 @@ const plain = (text: string) => text.trim().toLowerCase().replace(/\s+/g, " ");
 export function span(text: string): number | undefined {
 	const rest = plain(text);
 	if (!rest || rest.replace(PIECE, "").replace(/ |and/g, "")) return undefined;
-	return [...rest.matchAll(PIECE)].reduce((sum, [, count, unit]) => sum + Number(count) * UNITS[unit], 0);
+	return [...rest.matchAll(PIECE)].reduce((sum, [, count, unit]) => sum + Number(count) * UNITS[unit[0]], 0);
 }
 
 /** The time of day in "18:00", "6pm" or "6:30 pm". */
@@ -56,14 +57,20 @@ export function moment(text: string, now: number): number | undefined {
 	return Number.isNaN(found) ? undefined : found;
 }
 
-/** What "every 2h", "every day 9:00" or "every weekday 6pm" repeats at. */
+/** What "every 2h", "every day 9:00", "every morning" or "every weekday 6pm" repeats at. */
 export function rhythm(text: string): Rhythm | undefined {
 	const rest = /^every (.+)$/.exec(plain(text))?.[1];
 	if (!rest) return undefined;
 	const [first, ...time] = rest.split(" ");
 	const day = first.replace(/s$/, "");
 	const days =
-		day === "weekday" ? [1, 2, 3, 4, 5] : day === "day" && time.length ? [0, 1, 2, 3, 4, 5, 6] : DAYS.includes(day) ? [DAYS.indexOf(day)] : [];
+		day === "weekday"
+			? [1, 2, 3, 4, 5]
+			: day === "morning" || (day === "day" && time.length)
+				? [0, 1, 2, 3, 4, 5, 6]
+				: DAYS.includes(day)
+					? [DAYS.indexOf(day)]
+					: [];
 	if (days.length) {
 		const at = time.length ? hour(time.join(" ")) : MORNING;
 		return at && { days, at };

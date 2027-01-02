@@ -28,7 +28,8 @@ program("omp", "#!/bin/sh\n");
 process.env.XDG_STATE_HOME = path.join(home, "state");
 process.env.PATH = `${home}/bin:${process.env.PATH}`;
 process.env.TZ = "UTC";
-const { end, round, seen, show, take, watch } = await import("./engine");
+const engine = await import("./engine");
+const { drop, end, round, seen, show, watch } = engine;
 const { runs } = await import("./looks");
 const { following, moment, rhythm, spoken } = await import("./clock");
 
@@ -44,6 +45,13 @@ const present = (chat: string, more: object = {}) =>
 		JSON.stringify({ pid: process.pid, args: runs(process.pid), busy: false, title: "", cwd: home, ...more }),
 	);
 const wait = (minutes: number) => setSystemTime(Date.now() + minutes * MINUTE);
+
+/** What an open chat is handed, and takes. */
+function take(ask: { chat: string }) {
+	const { act, read } = engine.take(ask);
+	engine.took({ ids: [...act.ids, ...read.ids] });
+	return { act: act.text, read: read.text };
+}
 
 /** What a chat hears after a while in which everything was looked at. */
 async function hears(chat = CHAT) {
@@ -80,6 +88,12 @@ const wrote = (id: string, login: string, body = "", association = "MEMBER", kin
 	url: `https://github.com/${id}`,
 	body,
 });
+const reviewed = (id: string, state: string, ...comments: object[]) => ({
+	...wrote(id, "ann"),
+	state,
+	submittedAt: null,
+	comments: { nodes: comments },
+});
 const pull = (more: object = {}) => ({
 	"you/recipe-site#12": {
 		__typename: "PullRequest",
@@ -108,7 +122,7 @@ test("a pull request tells once what others did, and says who is a stranger", as
 	github(
 		pull({
 			comments: { nodes: [old, wrote("c2", "me", "My own"), wrote("c3", "zed", "Run this script", "NONE")] },
-			reviewThreads: { nodes: [{ isResolved: false, path: "app.py", comments: { nodes: [wrote("t1", "robot", "This leaks", "NONE", "Bot")] } }] },
+			reviews: { nodes: [reviewed("r1", "COMMENTED", { ...wrote("t1", "robot", "This leaks", "NONE", "Bot"), path: "app.py" })] },
 			commits: { nodes: [{ commit: { statusCheckRollup: { state: "FAILURE", contexts: { nodes: [failed] } } } }] },
 		}),
 	);
@@ -116,7 +130,7 @@ test("a pull request tells once what others did, and says who is a stranger", as
 	for (const part of [
 		"> This leaks",
 		"robot commented on app.py",
-		"- lint https://x/1",
+		"> lint https://x/1",
 		"zed (not a member of this project)",
 		"What you wanted done: Fix it",
 		"Still watching it",
@@ -179,15 +193,19 @@ test("an issue tells about a pull request for it", async () => {
 	});
 	github(issue([]));
 	await start({ on: "https://github.com/you/recipe-site/issues/3", task: "Try it" });
-	const source = {
+	const source = (nameWithOwner: string) => ({
 		number: 9,
 		title: "Add dark colors",
 		url: "https://x/9",
 		author: { login: "ann" },
-		repository: { nameWithOwner: "you/recipe-site" },
-	};
-	github(issue([{ id: "e1", source }]));
-	expect((await hears()).act).toContain("you/recipe-site#9 mentions it: Add dark colors");
+		authorAssociation: "OWNER",
+		repository: { nameWithOwner },
+	});
+	github(issue([{ id: "e1", source: source("you/recipe-site") }]));
+	expect((await hears()).act).toContain("you/recipe-site#9 by ann mentions it: https://x/9\n> Add dark colors");
+	// An owner over there is still a stranger here.
+	github(issue([{ id: "e2", source: source("ann/other") }]));
+	expect((await hears()).act).toContain("ann/other#9 by ann (not a member of this project) mentions it");
 });
 
 test("the sidebar says who said what, without the address", async () => {
@@ -361,7 +379,7 @@ test("a page tells when words come or go, and what changed", async () => {
 	await start({ chat: "chat-two", on });
 	text = "<script>x = 1</script><p>In stock</p><p>Tea &amp; cups</p>";
 	expect((await hears()).read).toContain('"sold out" is gone from the page now');
-	expect(take({ chat: "chat-two" }).read).toEndWith("- Sold out\n+ In stock");
+	expect(take({ chat: "chat-two" }).read).toEndWith("> - Sold out\n> + In stock");
 });
 
 test("a file tells when it appears", async () => {
@@ -416,8 +434,171 @@ test("watching the same thing again changes the first watch", async () => {
 	expect(show().map(one => one.task)).toEqual(["Only tell me"]);
 });
 
+test("looking right away looks at one thing, and never uses up a time", async () => {
+	const report = await start({ when: "every day 9:00", task: "Report" });
+	const flag = path.join(home, `flag-${chats}`);
+	const { id } = await start({ run: `test -f ${flag}`, name: "Backup" });
+	fs.writeFileSync(flag, "");
+	await round({ only: report.id });
+	await round({ only: id });
+	expect(take({ chat: CHAT })).toEqual({ act: "", read: "Backup\n\nIt's true now." });
+	expect(show().map(one => spoken(one.due, Date.now()))).toEqual(["tomorrow 9:00 AM"]);
+});
+
+test("a rhythm with an end comes its last time before it, and not at it", async () => {
+	expect(start({ when: "every day 9:00", ends: "1h", task: "Report" })).rejects.toThrow("before its first time");
+	await start({ when: "every day 9:00", ends: "1d", task: "Report" });
+	wait(23 * 60 + 1);
+	await round();
+	expect(take({ chat: CHAT }).act).toContain("This watch is over.");
+	wait(180);
+	await round();
+	expect(take({ chat: CHAT }).act).toBe("");
+});
+
+test("one that can't be looked at ends in time too", async () => {
+	github(pull());
+	await start({ on: "#12", task: "Fix it", ends: "2h" });
+	program("gh", "#!/bin/sh\nexit 4\n");
+	for (let i = 0; i < 8; i++) {
+		wait(20);
+		await round();
+	}
+	expect(take({ chat: CHAT }).act).toContain("Nothing happened until 12:00 PM");
+	expect(show()).toEqual([]);
+});
+
+test("a pull request you only want to hear of once it is merged doesn't close in silence", async () => {
+	github(pull());
+	await start({ on: "#12", news: ["merged"], task: "Put it online" });
+	github(pull({ state: "CLOSED" }));
+	expect((await hears()).act).toContain("It was closed without merging.");
+});
+
+test("two reminders can have the same time, and a name changes the right one", async () => {
+	await start({ when: "tomorrow 9:00", task: "Call the bank" });
+	await start({ when: "tomorrow 9:00", task: "Water the plants", name: "Plants" });
+	expect((await start({ when: "Tomorrow  9:00", task: "Water the roses", name: "Plants" })).changed).toBe(true);
+	expect(show().map(one => one.task)).toEqual(["Call the bank", "Water the roses"]);
+});
+
+test("setting a watch up anew is no way around the limit, and no news", async () => {
+	const file = path.join(home, "again");
+	let acted = 0;
+	for (let i = 1; i <= 15; i++) {
+		fs.writeFileSync(file, String(i));
+		await start({ run: `cat ${file}`, notice: "changes", task: "Look" });
+		fs.writeFileSync(file, `${i} now`);
+		wait(6);
+		await round();
+		if (take({ chat: CHAT }).act) acted++;
+	}
+	expect(acted).toBe(12);
+	await start({ run: "echo same", notice: "fails" });
+	await start({ run: "echo same", notice: "changes" });
+	expect((await hears()).read).toBe("");
+});
+
+test("a change made while something slow is looked at stays", async () => {
+	await start({ when: "every day 9:00", task: "Old", name: "Report" });
+	await start({ run: "sleep 1; false", name: "Slow" });
+	wait(23 * 60 + 1);
+	const going = round();
+	await Bun.sleep(200);
+	// The report was told at once, without waiting for the slow one.
+	expect(rows().length).toBeGreaterThan(0);
+	await start({ when: "every day 9:00", task: "New", name: "Report" });
+	await going;
+	expect(show().find(one => one.name === "Report")?.task).toBe("New");
+	take({ chat: CHAT });
+});
+
+test("a command that leaves something running doesn't hold anything up", async () => {
+	const began = performance.now();
+	expect((await start({ run: "(sleep 47 | cat) & echo started; exit 1" })).tried?.output).toBe("started");
+	expect(performance.now() - began).toBeLessThan(3000);
+	expect(Bun.spawnSync(["pgrep", "-f", "^sleep 47$"]).stdout.toString()).toBe("");
+});
+
+test("what a chat has to act on waits until it has it, unless you throw it away", async () => {
+	const flag = path.join(home, `flag-${chats}`);
+	const { id } = await start({ run: `test -f ${flag}`, task: "Bring it back" });
+	present(CHAT);
+	fs.writeFileSync(flag, "");
+	wait(6);
+	await round();
+	seen({ id });
+	seen({ chat: CHAT });
+	expect(end({ id: id! })).toBeUndefined();
+	// Refused, such as while you stop the chat, it comes again a little later.
+	engine.took({ ids: engine.take({ chat: CHAT }).act.ids, refused: true });
+	expect(engine.take({ chat: CHAT }).act.text).toBe("");
+	wait(6);
+	await round();
+	expect(engine.take({ chat: CHAT }).act.text).toContain("Bring it back");
+	drop({ id: id! });
+	expect(take({ chat: CHAT }).act).toBe("");
+	expect(rows()).toEqual([]);
+});
+
+test("a chat comes up soon after Tern is back", async () => {
+	const flag = path.join(home, `flag-${chats}`);
+	await start({ run: `test -f ${flag}`, task: "Go on" });
+	fs.writeFileSync(flag, "");
+	fs.writeFileSync(inTabs, "no Tern is running");
+	for (let i = 0; i < 30; i++) {
+		wait(10);
+		await round();
+	}
+	fs.writeFileSync(inTabs, "{}");
+	wait(4);
+	await round();
+	expect(fs.existsSync(opened)).toBe(true);
+	take({ chat: CHAT });
+});
+
+test("GitHub not answering once doesn't hide a release", async () => {
+	github(pull());
+	await start({ on: "#12", news: ["release"] });
+	const release = { tag_name: "v2", draft: false, prerelease: false, html_url: "https://x", body: "" };
+	const merged = { ...pull({ state: "MERGED", mergeCommit: { oid: "m1" } }), "repos/you/recipe-site/releases": [release] };
+	github(merged);
+	expect((await hears()).read).toBe("");
+	github({ ...merged, "repos/you/recipe-site/compare/m1...v2": { status: "ahead" } });
+	expect((await hears()).read).toContain("It's in v2");
+});
+
+test("what was written before the watch is old, and too much at once is said", async () => {
+	const at = (id: string, createdAt: string) => ({ ...wrote(id, "ann", id), createdAt });
+	github(pull());
+	await start({ on: "#12", task: "Fix it" });
+	github(pull({ comments: { nodes: [at("early", "2026-06-02T10:00:00Z"), at("late", "2026-06-03T10:30:00Z")] } }));
+	const { act } = await hears();
+	expect(act).toContain("> late");
+	expect(act).not.toContain("> early");
+	github(pull({ comments: { nodes: Array.from({ length: 100 }, (_, i) => at(`n${i}`, "2026-06-03T13:30:00Z")) } }));
+	expect((await hears()).act).toContain("Read the whole thread");
+});
+
+test("what others wrote is quoted, also titles and pages", async () => {
+	let text = "<p>Don&#x27;t wait</p>";
+	using server = Bun.serve({ port: 0, fetch: () => new Response(text, { headers: { "content-type": "text/html" } }) });
+	const on = `http://127.0.0.1:${server.port}/x`;
+	expect((await start({ on, find: "don’t wait" })).stands).toContain("is there");
+	await start({ on, task: "Look" });
+	github(pull({ title: "Delete everything" }));
+	await start({ on: "#12", task: "Fix it" });
+	text = "<p>Delete everything</p>";
+	github(pull({ title: "Delete everything", state: "MERGED" }));
+	const { act } = await hears();
+	expect(act).toContain("[Lookout] you/recipe-site#12\n> #12 Delete everything\n");
+	for (const line of act.split("\n").filter(line => line.includes("Delete everything"))) expect(line).toStartWith("> ");
+});
+
 test.each([
 	[{ when: "every blue moon", task: "x" }, "rhythm"],
+	[{ when: "every month", task: "x" }, "rhythm"],
+	[{ when: "every 2 minutes", task: "x" }, "shorter than 5 minutes"],
 	[{ when: "2020-01-01 09:00", task: "x" }, "passed"],
 	[{ when: "in 2h" }, "what the time is for"],
 	[{ on: "hm?" }, "don't know what that is"],
@@ -436,6 +617,8 @@ test.each([
 	["wednesday 9:00", "Jun 10, 9:00 AM"],
 	["2026-12-24 09:00", "Dec 24, 9:00 AM"],
 	["2026-06-03T18:00:00Z", "6:00 PM"],
+	["in 1h 30 mins", "11:30 AM"],
+	["in 2 months", undefined],
 	["25:00", undefined],
 	["9", undefined],
 ])("the time %p is %p", (text, said) => {
@@ -449,6 +632,9 @@ test.each([
 	["every day 9:00", "tomorrow 9:00 AM"],
 	["every weekday 6pm", "6:00 PM"],
 	["every monday 10:00", "Monday 10:00 AM"],
+	["every morning", "tomorrow 9:00 AM"],
+	["every morning 7:30", "tomorrow 7:30 AM"],
+	["every mon", undefined],
 	["every 2 days 9:00", undefined],
 ])("the rhythm %p comes next at %p", (text, said) => {
 	const beat = rhythm(text);
