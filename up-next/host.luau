@@ -130,7 +130,7 @@ local function watched(now)
 		local good, found = pcall(function() return if from then tern.json.decode(tern.fs.read(WATCHING .. file)).rows else {} end)
 		for _, row in if good and type(found) == "table" then found else {} do
 			-- One that is not as the README says is left out, and takes no other with it.
-			if type(row) ~= "table" or not row.id or type(row.name) ~= "string" then continue end
+			if type(row) ~= "table" or not row.id or type(row.name) ~= "string" or type(row.state) ~= "string" then continue end
 			table.insert(rows, {
 				id = `{from}/{row.id}`,
 				name = row.name,

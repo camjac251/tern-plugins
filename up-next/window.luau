@@ -322,6 +322,9 @@ local function press(cx, host, row, act, byItself)
 	local id = `{host}:{row.id}`
 	pressed[id] = { text = row.text, at = os.time() }
 	tell(cx, host, "press", row.id, act, if byItself then nil else function() pressed[id] = nil end)
+	tern.timer((HEARD + 1) * 1000, function(later)
+		if later then refresh(later, true) end
+	end)
 end
 
 -- News first. What belongs to the chat you are looking at has been read there.
@@ -608,7 +611,7 @@ local function model(cx)
 			local row = { pane = tostring(pane), name = label, at = asked[pane] or 0, age = age(asked[pane], now), kind = "open" }
 			if b then
 				row.kind, row.choices, row.steps = b.kind, {}, b.steps
-				row.text = if b.kind == "allow" then "Wants to use " .. b.text else short(b.text)
+				row.text = if b.kind == "allow" then "Wants to use " .. b.text else short((b.text:gsub("%*%*", ""):gsub("`", "")))
 				row.code = b.code and (if b.whole then b.code else short(b.code))
 				row.whole, row.own, row.several = b.whole, b.own ~= nil, b.several
 				row.submit, row.next, row.finish = b.submit, b.next, b.finish
@@ -754,7 +757,7 @@ local function answer(cx, pane, b, text)
 		if still and mark(still) ~= mark(b) then return stop(later) end
 		local field, submit
 		local found, root = pcall(piece, later, pane, if b.form then "dock/composer/ask" else DIALOG)
-		if found and root and (still or not b.form) then
+		if found and root and (if b.form then still else asks.asked(root) == b.text) then
 			each(root, function(n)
 				if (n.k == "editor" or n.k == "input") and (not b.form or n.id:sub(1, #b.at + 1) == b.at .. "/") then field = n end
 				if n.id:match("/submit$") then submit = n end

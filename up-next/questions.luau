@@ -235,6 +235,12 @@ local function free(cx, pane)
 	return ok and input ~= nil and input.k == "editor" and flat(input.p.text) == ""
 end
 
+-- The question a dialog asks.
+local function asked(root)
+	local one = byRole(root, "omp.ask.question")[1]
+	return one and said(one)
+end
+
 -- Whether two readings are the same question, so that an answer never lands on another one. Two can have the same words,
 -- so its place in the card counts too.
 local function mark(b)
@@ -305,6 +311,7 @@ return {
 	box = box,
 	free = free,
 	mark = mark,
+	asked = asked,
 	question = question,
 	closing = closing,
 	opening = opening,

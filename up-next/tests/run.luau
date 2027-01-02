@@ -117,6 +117,32 @@ test("an answer you type goes nowhere when its question is gone", function()
 	same(#did.toasts, 1)
 end)
 
+test("an answer you type into an extension's card goes only into the dialog for it", function()
+	for _, title in { "Name of the folder?", "Delete everything?" } do
+		local card = node("ask", "col", { role = "omp.ask.card" }, {
+			node("open", "col", { role = "omp.ask.open" }, {
+				node("title", "text", { role = "omp.ask.question", text = "Name of the folder?" }),
+				node("q0", "list", { role = "omp.ask.options" }, {
+					node("o0", "item", { role = "omp.ask.option", label = "Photos" }),
+					node("other", "item", { role = "omp.ask.option", label = "Type your own" }),
+				}),
+			}),
+		})
+		local world, did = asking(card)
+		world.press("reply-1", "Holiday")
+		world.wait(300)
+		world.drawn[1] = {
+			node("dialog", "col", {}, {
+				node("question", "md", { role = "omp.ask.question", text = title }),
+				node("field", "editor", { text = "" }),
+				node("submit", "button"),
+			}),
+		}
+		world.wait(10000)
+		same(#did.typed, if title == "Name of the folder?" then 1 else 0)
+	end
+end)
+
 test("what was typed is not submitted in the question after it", function()
 	local world, did = asking(form("Which color?", { "Blue" }))
 	typing(world, { "Blue" }, { form("Name of the folder?", nil, { typing = "Red", index = 0 }) })
