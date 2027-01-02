@@ -1,0 +1,13 @@
+schema = 1
+id = "up-next"
+name = "Up Next"
+version = "1.1.0"
+description = "Shows above your tabs which coding agents need you, and lets you answer them there. Also lists what finished and what is still working."
+icon = "list-checks"
+host = "host.luau"
+window = "window.luau"
+styles = ["sidebar.css"]
+
+[ui.list]
+entry = "list.luau"
+styles = ["list.css"]

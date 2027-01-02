@@ -1,0 +1,5 @@
+__pycache__/
+.venv/
+.ruff_cache/
+# What an interrupted test of Chat History leaves behind.
+chat-history/tests/tmp*/

@@ -1,0 +1,4 @@
+/* A connected machine with nothing open: its heading sits right above the next one. */
+#sidebar .tn-vt-host:not(.busy, .failed):has(+ .tn-vt-host) { display: none; }
+/* The list sits between the tabs and this field, which keeps its place at the very bottom. */
+#sidebar .tn-vt-find { order: 3; }

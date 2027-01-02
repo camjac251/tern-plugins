@@ -1,0 +1,1 @@
+-- The whole add-on is bar.css; Tern asks for a window half.

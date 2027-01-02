@@ -1,0 +1,7 @@
+schema = 1
+id = "lookout"
+name = "Lookout"
+version = "1.0.0"
+description = "Your omp chats keep an eye on pull requests, releases, web pages, commands and times, and come back when there is news. Shows in Up Next."
+icon = "eye"
+host = "host.luau"

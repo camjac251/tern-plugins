@@ -1,0 +1,3 @@
+# The row is under the tabs, with its shortcut.
+expect-node "#sidebar .past .keys"
+shot row

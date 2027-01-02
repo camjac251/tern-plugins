@@ -1,0 +1,19 @@
+schema = 1
+id = "chat-history"
+name = "Chat History"
+version = "1.0.0"
+description = "Every chat you had with your coding tools: search what was said, see where it was, and go on with it in a tab."
+icon = "history"
+host = "host.luau"
+window = "window.luau"
+styles = ["page.css", "sidebar.css"]
+
+[ui.row]
+entry = "row.luau"
+styles = ["row.css"]
+
+[[blocks]]
+id = "page"
+title = "Chat History"
+icon = "history"
+palette = false

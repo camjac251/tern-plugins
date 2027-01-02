@@ -1,0 +1,189 @@
+:scope { order: 1; flex: none; padding: 6px 10px; }
+.todo { display: flex; flex-direction: column; gap: 10px; padding: 4px; font-size: 13px; line-height: 17px; }
+.none { display: none !important; }
+.head { display: flex; gap: 7px; padding: 0 10px 5px; font-size: 12px; font-weight: 600; }
+.waiting .head { color: var(--warn-ink); }
+.card { border-radius: 11px; background: var(--l1); overflow: hidden; }
+.waiting .card { background: color-mix(in srgb, var(--warn) 13%, transparent); }
+.row { display: flex; }
+.row + .row { border-top: 1px solid var(--l1); }
+.row:hover { background: var(--l1); }
+button { margin: 0; border: 0; background: none; font: inherit; color: inherit; text-align: left; }
+button:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; border-radius: 9px; }
+.mark { display: block; flex: none; box-sizing: border-box; width: 17px; height: 17px; margin: 9px 0 0 10px; padding: 0; border-radius: 50%; text-align: center; font-size: 11px; line-height: 17px; font-weight: 800; color: light-dark(#fff, #15171c); background: light-dark(var(--warn-fill), var(--warn)); }
+.mark.check { border: 1.5px solid var(--ok); line-height: 14px; color: transparent; background: none; }
+.hit:hover .mark.check { color: light-dark(#fff, #15171c); background: light-dark(var(--ok-fill), var(--ok)); }
+/* Around the circle, so that a near miss does not open the tab instead. */
+.hit { flex: none; align-self: flex-start; padding: 0 5px 8px 0; }
+.hit + .body { padding-left: 4px; }
+.body { flex: 1 1 0; min-width: 0; padding: 8px 10px 8px 9px; }
+.to { display: block; width: 100%; padding: 0; }
+.top { display: flex; align-items: baseline; gap: 6px; }
+.name { flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; color: var(--t1); }
+.age { font-size: 11px; color: var(--t3); }
+.text { margin-top: 1px; font-size: 12px; line-height: 16px; color: var(--t2); overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
+.working { padding: 0 2px; }
+.line { display: flex; align-items: center; gap: 8px; padding: 2px 10px 5px; font-size: 12px; color: var(--t2); }
+.dot { flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--accent); }
+.names { flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--t3); }
+.mark.check.ask { border-color: var(--warn); }
+.hit:hover .mark.check.ask { background: light-dark(var(--warn-fill), var(--warn)); }
+.waiting .text { -webkit-line-clamp: 4; }
+.code { margin-top: 6px; padding: 4px 7px; border-radius: 6px; background: var(--l1); font-family: monospace; font-size: 11px; line-height: 15px; color: var(--t1); white-space: pre-wrap; overflow-wrap: anywhere; }
+.acts { display: flex; gap: 6px; margin-top: 7px; }
+.act { flex: 1 1 0; padding: 4px 8px; border-radius: 8px; text-align: center; font-size: 12px; font-weight: 600; color: var(--t1); background: var(--l1); }
+.act.yes { color: light-dark(#fff, #15171c); background: light-dark(var(--warn-fill), var(--warn)); }
+.act.submit { width: 100%; margin-top: 7px; }
+.opts { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 7px; }
+.opt { max-width: 100%; padding: 3px 9px; border-radius: 9px; font-size: 12px; line-height: 17px; color: var(--t1); background: var(--l1); }
+.opt:hover, .opt.on { color: light-dark(#fff, #15171c); background: light-dark(var(--warn-fill), var(--warn)); }
+.field { display: flex; align-items: center; gap: 4px; margin-top: 7px; padding: 2px 3px 2px 9px; border: 1px solid var(--l1); border-radius: 9px; }
+.field:focus-within { border-color: var(--warn); }
+.reply { flex: 1 1 0; min-width: 0; margin: 0; padding: 2px 0; border: 0; outline: none; background: none; font: inherit; font-size: 12px; color: var(--t1); }
+.send { flex: none; width: 22px; height: 22px; padding: 0; border-radius: 50%; text-align: center; font-size: 12px; line-height: 22px; font-weight: 700; color: var(--t2); background: var(--l1); }
+.send:hover { color: light-dark(#fff, #15171c); background: light-dark(var(--warn-fill), var(--warn)); }
+.donefoot { display: flex; padding: 1px 6px 0 27px; }
+.more, .clear { padding: 3px 6px; border-radius: 7px; font-size: 11px; color: var(--t3); }
+.clear { margin-left: auto; }
+.more:hover, .clear:hover { color: var(--t1); background: var(--fill-2); }
+.teams { display: flex; flex-direction: column; gap: 2px; margin: 0 -2px; padding: 0 2px 2px; }
+/* One box for the whole row, as on the tabs: plain under the pointer, outlined for the chat you are in. */
+.team { display: flex; align-items: center; border-radius: 9px; font-size: 12px; }
+.team:hover { background: var(--fill-2); }
+.team:active { background: var(--fill-3); }
+.team.here { background: var(--sel-bg); box-shadow: var(--sel-shadow); }
+.arrow { flex: none; width: 24px; height: 27px; padding: 0; border-radius: 7px; text-align: center; font-size: 14px; line-height: 25px; font-weight: 500; color: var(--t3); transition: transform .15s ease-out; }
+.arrow.down { transform: rotate(90deg); }
+.pick { display: flex; align-items: center; gap: 7px; flex: 1 1 0; min-width: 0; padding: 5px 10px 5px 4px; border-radius: 9px; }
+.pick .name { font-size: 12px; font-weight: 400; color: var(--t2); }
+.team:hover .name, .team.here .name { color: var(--t1); }
+button.arrow:hover { color: var(--t1); }
+.kid:hover { color: var(--t1); background: var(--fill-2); }
+.dots { display: flex; }
+.kids { margin: 0 0 6px 12px; padding: 1px 0 1px 5px; border-left: 1px solid var(--l1); }
+.kid { display: flex; align-items: center; gap: 8px; width: 100%; padding: 3px 10px 3px 5px; border-radius: 7px; font-size: 12px; line-height: 17px; }
+.kid:hover .names { color: var(--t1); }
+.kid .names { color: var(--t2); }
+.kid.more { color: var(--t3); }
+.st { flex: none; box-sizing: border-box; width: 5px; height: 5px; margin: 0 1.5px; border-radius: 50%; background: var(--accent); }
+.st.queued { border: 1.5px solid var(--t3); background: none; }
+.st.failed { background: var(--bad); }
+.failed .age { color: var(--bad-ink); }
+.up { width: 290px; max-height: 76vh; overflow-y: auto; padding: 8px; border: 1px solid var(--l2); border-radius: 14px; color: var(--t1); background: var(--bg-6); box-shadow: 0 10px 30px rgb(0 0 0 / .35); }
+.bar { display: flex; align-items: center; gap: 8px; width: 100%; padding: 7px 10px; border-radius: 10px; font-size: 12px; line-height: 17px; color: var(--t2); background: var(--l1); transition: background-color .2s ease-out; }
+.bar:hover { background: var(--fill-2); }
+.tick { flex: none; width: 9px; text-align: center; color: var(--t3); transform: rotate(-90deg); }
+.bar.less .tick { transform: rotate(90deg); }
+.bar.less .dot { display: none; }
+.bar.ask .tick { color: inherit; }
+.bar.ask { color: light-dark(#fff, #15171c); background: light-dark(var(--warn-fill), var(--warn)); font-weight: 600; }
+.bar.ask .dot { background: currentColor; }
+.what { flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rest { flex: none; color: var(--t3); }
+/* A long chat name is cut short before "needs you" is. */
+.bar.ask .what { flex: 0 1 auto; }
+.bar.ask .rest { margin: 0 auto 0 -4px; color: inherit; }
+/* Kept open, the panel takes room from the empty end of the tab list; both parts scroll before they take too much. */
+.stay { max-height: 30vh; overflow-y: auto; margin: 0 -6px 6px; padding: 8px 2px 0; border-top: 1px solid var(--l1); }
+.done { margin-bottom: 5px; }
+.donerows { max-height: 40vh; overflow-y: auto; }
+.kept .donerows { max-height: 26vh; }
+.donegroup { border-radius: 9px; }
+.donegroup.spread { margin: 2px 0; padding-bottom: 7px; background: var(--l1); }
+.donerow { display: flex; align-items: center; border-radius: 9px; font-size: 12px; line-height: 17px; }
+.donerow:hover { background: var(--fill-2); }
+.donerow .hit { align-self: center; padding: 5px 5px 5px 0; }
+.donerow .mark { width: 15px; height: 15px; margin: 0 0 0 7px; line-height: 12px; font-size: 10px; }
+.donerow .to { display: flex; align-items: baseline; gap: 6px; flex: 1 1 0; min-width: 0; padding: 5px 2px 5px 3px; }
+.donerow .name { font-weight: 400; color: var(--t2); }
+.donerow:hover .name, .spread .name { color: var(--t1); }
+.donerow.failed .age { color: var(--bad-ink); }
+/* The half line at the end shows that there is more. */
+.said { max-height: 136px; margin: 0 6px 0 27px; padding: 1px 4px 0 0; overflow-y: auto; font-size: 12px; line-height: 16px; color: var(--t2); white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; }
+.donegroup .field { margin: 7px 7px 0 27px; }
+.donegroup .field:focus-within { border-color: var(--ok); }
+.donegroup .send:hover { background: light-dark(var(--ok-fill), var(--ok)); }
+/* What other add-ons watch: a folded line, and its rows. */
+.whead { display: flex; align-items: center; width: 100%; margin: 0 -2px; padding: 0; border-radius: 9px; font-size: 12px; color: var(--t2); }
+.whead:hover, .watch:hover { background: var(--fill-2); }
+.watch { display: flex; align-items: center; margin: 0 -2px; border-radius: 9px; }
+.to.tall { flex: 1 1 0; min-width: 0; padding: 5px 6px 6px 24px; font-size: 12px; line-height: 16px; }
+.donerow .to.tall { display: block; padding: 5px 9px 6px 3px; }
+.donerow .to.tall + *, .donerow:has(.tall) .hit { align-self: flex-start; }
+.tall .name { display: block; font-weight: 400; color: var(--t2); }
+.tall .text { -webkit-line-clamp: 1; font-size: 11px; line-height: 15px; color: var(--t3); }
+.donerow .tall .name { font-weight: 600; color: var(--t1); }
+.donerow .tall .text { -webkit-line-clamp: 3; color: var(--t2); }
+.watch:hover .name { color: var(--t1); }
+.watch.trouble .text { color: var(--bad-ink); }
+.watch .link { color: var(--t3); background: none; }
+.watch .link:hover { color: var(--t1); background: var(--fill-3); }
+.watch .link.sure { color: var(--bad-ink); }
+.bar.idle .dot { background: var(--t3); }
+.calm { margin-bottom: 4px; }
+.calmline { display: flex; align-items: baseline; gap: 8px; width: 100%; padding: 5px 10px; border-radius: 9px; font-size: 12px; line-height: 17px; color: var(--t3); }
+.calmline.in { padding-left: 27px; }
+.calmrow { display: flex; align-items: center; gap: 2px; }
+.calmrow .calmline { flex: 1 1 0; min-width: 0; padding-right: 4px; }
+.calmline:not(.still):hover { background: var(--fill-2); }
+.calmline:not(.still):hover .names { color: var(--t1); }
+.link { flex: none; margin-right: 4px; padding: 2px 8px; border-radius: 7px; font-size: 11px; line-height: 16px; color: var(--t2); background: var(--fill-2); }
+.link:hover { color: var(--t1); background: var(--fill-3, var(--fill-2)); }
+/* A running or ended omp workflow. Its text starts where the names of the chats above it do. */
+.fl-all { display: flex; flex-direction: column; gap: 6px; max-height: 50vh; margin: 2px 0 6px; overflow-y: auto; }
+.fl { position: relative; flex: none; border-radius: 11px; background: var(--l1); overflow: hidden; font-size: 12px; line-height: 16px; color: var(--t2); }
+.fl button { text-align: left; }
+.fl-open { display: block; width: 100%; padding: 8px 0 3px; border-radius: 11px 11px 6px 6px; }
+.fl-open:hover { background: var(--l1); }
+.fl-line, .fl-alert, .fl-row { display: flex; align-items: center; padding-right: 10px; }
+.fl-gut { flex: none; display: grid; place-items: center; width: 36px; height: 17px; }
+.fl-name, .fl-who { flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.fl-name, .fl-answer { font-size: 13px; line-height: 17px; font-weight: 600; color: var(--t1); }
+.fl-time { flex: none; margin-left: 8px; font-size: 11px; color: var(--t3); font-variant-numeric: tabular-nums; }
+.fl-where { display: flex; margin: 1px 10px 0 36px; white-space: pre; color: var(--t3); }
+.fl-here { min-width: 0; overflow: hidden; text-overflow: ellipsis; font-weight: 500; color: var(--t1); }
+.fl-of { flex: none; }
+/* A helper that has gone quiet leads, so the lines under it step back. */
+.fl-alert { height: 27px; background: color-mix(in srgb, var(--warn) 13%, transparent); font-weight: 600; color: var(--t1); }
+.fl-for { flex: none; padding-left: 8px; font-size: 11px; font-weight: 500; color: var(--warn-ink); font-variant-numeric: tabular-nums; }
+.fl-tri { width: 13px; height: 12px; clip-path: polygon(50% 0, 100% 100%, 0 100%); background: var(--warn); }
+.alarm :is(.fl-name, .fl-here) { color: var(--t2); }
+/* One line per stage. The stage it is in shows a mark for each helper instead, and takes the room they need. */
+.fl-track { display: flex; align-items: center; gap: 10px; height: 9px; margin: 4px 10px 0 36px; }
+.fl-part { flex: 1 1 0; min-width: 4px; height: 3px; border-radius: 1.5px; background: var(--fill-3); }
+.fl-part.is-past { background: var(--t3); }
+.fl-help { flex: 0 1 auto; display: flex; align-items: center; gap: 4px; min-width: 0; overflow: hidden; }
+.fl-m { flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--accent); }
+.fl-m.is-done { flex-shrink: 1; width: 9px; min-width: 3px; height: 3px; border-radius: 1.5px; background: var(--t3); }
+.fl-m.is-quiet { width: 9px; height: 8px; border-radius: 0; clip-path: polygon(50% 0, 100% 100%, 0 100%); background: var(--warn); }
+.fl-m.is-failed { background: var(--bad); }
+.fl-fold { max-height: 143px; overflow-y: auto; padding: 5px 0; border-top: 1px solid var(--l1); border-bottom: 1px solid var(--l1); }
+.fl-row { align-items: flex-start; padding-top: 2px; padding-bottom: 2px; }
+.fl-row .fl-gut { height: 16px; font-size: 11px; color: var(--t3); }
+.fl-row:is(.is-point, .is-later) .fl-who { white-space: normal; overflow-wrap: anywhere; }
+.fl-row:is(.is-done, .is-later) .fl-who { color: var(--t3); }
+.fl-row.is-quiet :is(.fl-who, .fl-time) { color: var(--t1); }
+.fl-row.is-failed .fl-time { color: var(--bad-ink); }
+.fl-foot { display: flex; align-items: center; height: 28px; padding: 0 0 3px; }
+.fl-more { display: flex; align-items: center; flex: 0 1 auto; min-width: 0; height: 24px; padding: 0 6px 0 0; border-radius: 9px; }
+.fl-more .fl-who { flex: 0 1 auto; }
+.fl-more:hover { color: var(--t1); background: var(--fill-2); }
+.fl-arrow { flex: none; width: 36px; text-align: center; font-size: 14px; line-height: 16px; font-weight: 500; color: var(--t3); transform: rotate(-90deg); transition: transform .15s ease-out; }
+.fl-arrow.down { transform: rotate(90deg); }
+.fl-act { flex: none; height: 22px; margin: 0 3px 0 auto; padding: 3px 7px; border-radius: 7px; font-size: 11px; line-height: 16px; font-weight: 500; color: var(--t1); }
+.fl-act:not(.still):hover { background: var(--fill-3); }
+.fl-act.still { color: var(--t3); }
+/* Ended: the answer leads, and its ring takes the card away. */
+.over .fl-line { align-items: flex-start; }
+.over .fl-answer { flex: 1 1 0; min-width: 0; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
+.over .fl-here { font-weight: 400; color: var(--t3); }
+.over .fl-track { display: none; }
+.over .fl-time { margin-left: auto; padding-left: 8px; }
+.over .fl-open { padding-bottom: 6px; }
+.fl-seen { position: absolute; z-index: 1; left: 0; top: 0; width: 36px; height: 33px; padding: 9px 0 0 11px; }
+.fl-ring { display: block; box-sizing: border-box; width: 15px; height: 15px; border: 1.5px solid var(--ok); border-radius: 50%; text-align: center; font-size: 10px; line-height: 12px; font-weight: 800; color: transparent; }
+.is-broke .fl-ring { border-color: var(--bad); }
+.is-stopped .fl-ring { border-color: var(--t3); }
+.fl-seen:is(:hover, :focus-visible) .fl-ring { color: light-dark(#fff, #15171c); background: var(--ok); }
+.is-broke .fl-seen:is(:hover, :focus-visible) .fl-ring { background: var(--bad); }
+.is-stopped .fl-seen:is(:hover, :focus-visible) .fl-ring { background: var(--t3); }

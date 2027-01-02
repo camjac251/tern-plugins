@@ -1,0 +1,6 @@
+{
+	"files": { "includes": ["lookout/*.ts"] },
+	"formatter": { "lineWidth": 150 },
+	"javascript": { "formatter": { "arrowParentheses": "asNeeded" } },
+	"linter": { "rules": { "style": { "noNonNullAssertion": "off" }, "suspicious": { "noTemplateCurlyInString": "off" } } }
+}

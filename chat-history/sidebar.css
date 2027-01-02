@@ -1,0 +1,2 @@
+/* The History row sits under the tabs and above this field, which keeps its place at the very bottom. */
+#sidebar .tn-vt-find { order: 3; }

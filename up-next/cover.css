@@ -1,0 +1,27 @@
+/* On while names are hidden, for screenshots. Every word in the sidebar and in the pop-up questions goes clear, so a new
+   one is never left showing by mistake. Only the words at the end, which say nothing about the work, come back. */
+#sidebar *,
+#needs * {
+	color: transparent !important;
+	text-shadow: none !important;
+	/* At once: a screenshot taken while the words fade would still show them. */
+	transition: none !important;
+}
+/* Tern paints the name of a working chat with a moving light instead of a color. */
+#sidebar :is(span, b, i, em, mark),
+#needs :is(span, b, i, em, mark) {
+	background-image: none !important;
+	-webkit-background-clip: border-box !important;
+	background-clip: border-box !important;
+}
+#sidebar svg,
+#needs svg { color: var(--t3) !important; }
+
+/* A bar where a name or a message is. */
+#sidebar :is(.lbl, .act, .nm, .name, .names, .text, .said, .code),
+#needs .tn-nd-tx > * { background-color: var(--fill-3, var(--fill-2)) !important; border-radius: 4px; }
+#sidebar :is(.lbl, .act, .nm) * { background-color: transparent !important; }
+
+#sidebar :is(.past, .past *, .clear, .age, .hint, .head, .head *) {
+	color: var(--t3) !important;
+}

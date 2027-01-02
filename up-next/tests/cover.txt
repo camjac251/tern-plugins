@@ -1,0 +1,6 @@
+# The list is there, and hiding names works, without any agent open.
+expect-node "#sidebar .todo"
+plugins run plugin.up-next.cover
+shot hidden
+plugins run plugin.up-next.cover
+shot shown
