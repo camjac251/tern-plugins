@@ -19,6 +19,7 @@ const LONGEST = 5 * MINUTE;
 const WAKES = 12; // a day, for one watch: more is a loop, not news
 const TRIES = 3; // looks in a row that didn't work before you hear about it
 const REOPEN = 3 * MINUTE; // what a chat gets to come up before it is opened again
+const ANSWERS = 15_000; // what Tern gets for an answer
 const LOCKED = 20_000; // how long it waits while another chat is being opened
 const REOPEN_MOST = 360 * MINUTE; // the longest it waits for that, after many times
 const AGAIN = 5 * MINUTE; // news omp refused, such as while you stopped the chat, comes back after this
@@ -215,6 +216,9 @@ function reopens(chat: string): number {
 	return last ? last.at + Math.min(REOPEN * 4 ** Math.max(0, last.tries - 1), REOPEN_MOST) : 0;
 }
 
+/** What a command of Tern prints. One that hangs is given up on, as nobody else can open a chat meanwhile. */
+const printed = (...argv: string[]) => new Response(Bun.spawn(argv, { stderr: "ignore", timeout: ANSWERS, killSignal: "SIGKILL" }).stdout).text();
+
 /** The chats Tern has in its tabs, also the ones that sleep there. Nothing when Tern doesn't say. */
 async function tabs(tern: string): Promise<{ chat: string; block: number; asleep: boolean }[] | undefined> {
 	const found: { chat: string; block: number; asleep: boolean }[] = [];
@@ -231,7 +235,7 @@ async function tabs(tern: string): Promise<{ chat: string; block: number; asleep
 		Object.values(node).forEach(walk);
 	};
 	try {
-		walk(await Bun.$`${tern} inspect --json`.quiet().json());
+		walk(JSON.parse(await printed(tern, "inspect", "--json")));
 	} catch {
 		return undefined;
 	}
@@ -271,14 +275,14 @@ async function openIn(chat: string, front: boolean): Promise<boolean> {
 	if (!open || !omp) return false;
 	const there = open.find(one => chat.startsWith(one.chat));
 	let block = String(there?.block ?? "");
-	if (there?.asleep) await Bun.$`${tern} wake ${block}`.quiet().nothrow();
+	if (there?.asleep) await printed(tern, "wake", block);
 	if (!there) {
 		let cwd = watches("chat = ?", chat).at(-1)?.cwd ?? os.homedir();
 		while (!fs.existsSync(cwd)) cwd = path.dirname(cwd);
-		const made = await Bun.$`${tern} new tab --json --cwd ${cwd} -- ${omp} --resume ${chat}`.quiet().nothrow();
-		block = /"block":\s*(\d+)/.exec(made.stdout.toString())?.[1] ?? "";
+		const made = await printed(tern, "new", "tab", "--json", "--cwd", cwd, "--", omp, "--resume", chat);
+		block = /"block":\s*(\d+)/.exec(made)?.[1] ?? "";
 	}
-	if (front && block) await Bun.$`${tern} focus ${block}`.quiet().nothrow();
+	if (front && block) await printed(tern, "focus", block);
 	return true;
 }
 

@@ -166,7 +166,7 @@ export default function lookout(pi: ExtensionAPI) {
 			const tried = made.tried
 				? `\nIt ran just now with exit ${made.tried.exit}${made.tried.output ? `:\n${cited(made.tried.output)}` : " and no output."}`
 				: "";
-			if (!made.id) return say(`Nothing to wait for, it is so already: ${made.stands}${tried}\n${made.news.join("\n")}`);
+			if (!made.id) return say(`Nothing to wait for, it is so already: ${made.stands}${tried}\n${made.news.join("\n")}\n${QUOTED}`);
 			return say(
 				`${made.changed ? "Changed" : "Watching"} ${made.id}: ${made.name}${made.stands && ` (now: ${made.stands})`}. ${ask.when ? "At" : "Next look"} ${made.next}.${tried}${ask.when ? "" : `\n${QUOTED}`}`,
 			);
