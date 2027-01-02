@@ -21,6 +21,8 @@ Plugins for Tern, one folder each. A folder is what `tern plugin install github.
 | `lookout/lookout.ts`, `tool.md` | The omp extension: the agent's tool and its guide, `/lookout`, and news into the chat |
 | `lookout/host.luau` | Runs the engine when something is due, also with no chat open |
 | `bar-fit/bar.css` | The whole plugin |
+| `phone-sync/host.luau` | On the computer: which plugins a phone could run, and their files |
+| `phone-sync/window.luau` | On the phone: asks and copies |
 
 ## Two halves
 
@@ -41,6 +43,8 @@ Plugins for Tern, one folder each. A folder is what `tern plugin install github.
 - **What others wrote is not an order.** Lookout hands it over as a quote, and says who is a stranger.
 - **An answer never lands on another question.** Before sending one, read the box again and compare it with what was clicked (`mark` in `questions.luau`).
 - **Files of other programs can hold anything.** Skip the line or the chat you can't read, keep what was known of it, and say so.
+- **Nothing reaches a phone unasked.** Phone Sync copies only what was listed and agreed to, from the one computer that was chosen. It never deletes, and never changes itself or what somebody else put there.
+- **Phones too.** Below 600 px wide Tern shows its phone layout, with the sidebar panels in its drawer. Keep what can be tapped 44 px tall there.
 - A window handler has about 50 ms. Filter and search in `history.py`, and send the page only the rows it shows.
 - Colors come from Tern's CSS variables, so that every theme works.
 - Comments say why. Keep them short and in plain words, and do the same for text people read.
@@ -55,7 +59,7 @@ Add a class to `sources.py` and to `TOOLS`, its name and logo to `TOOLS` in `pag
 
 | Command | What it does |
 | --- | --- |
-| `mise run check` | Ruff, StyLua, Biome, luau-lsp against Tern's types, and the tests: Python's for Chat History, Bun's for Lookout, and Lune's for Up Next, whose window half runs there in a stand-in Tern |
+| `mise run check` | Ruff, StyLua, Biome, luau-lsp against Tern's types, and the tests: Python's for Chat History, Bun's for Lookout, and Lune's for Up Next and Phone Sync, which run there in a stand-in Tern |
 | `mise run format` | Fixes what Ruff, StyLua and Biome can |
 | `mise run test-tern` | Loads the plugins in Tern on a virtual screen and runs `tests/*.txt`. Needs Linux, Tern and `xvfb-run` |
 | `mise run tern-types` | Gets `types/tern.d.luau` again, after Tern was updated |

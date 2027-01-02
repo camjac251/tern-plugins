@@ -1,6 +1,6 @@
 # tern-plugins
 
-Four plugins for [Tern](https://stencil.so/tern), Stencil's terminal, made for having a lot of coding agents open at once. Each one works on its own, so install only what you want.
+Five plugins for [Tern](https://stencil.so/tern), Stencil's terminal, made for having a lot of coding agents open at once. Each one works on its own, so install only what you want.
 
 | Plugin | What it does | Shortcut |
 | --- | --- | --- |
@@ -8,6 +8,7 @@ Four plugins for [Tern](https://stencil.so/tern), Stencil's terminal, made for h
 | [**Up Next**](#up-next) | Lists the agents that need you, and lets you answer them from the sidebar | |
 | [**Lookout**](#lookout) | Watches pull requests, releases, pages and more for your omp chats, and brings them back when there is news | |
 | [**Bar fit**](#bar-fit) | Keeps the bottom bar readable when the window is narrow | |
+| [**Phone Sync**](#phone-sync) | Copies your plugins to Tern on your phone, and asks you first | |
 
 ![Chat History: projects on the left, chats from omp, Claude Code and Codex in the middle, and where the selected chat was and how it ended on the right](chat-history/screenshot.png)
 
@@ -64,6 +65,16 @@ tern plugin install github.com/camjac251/tern-plugins/bar-fit
 ```
 
 [More about Bar fit](bar-fit)
+
+## Phone Sync
+
+Up Next and Chat History also work in Tern on a phone, with buttons made for fingers. Tern can't install plugins there, so this copies them from your computer, each time after asking you. Read [whether that is safe for you](phone-sync#is-it-safe) first.
+
+```sh
+tern plugin install github.com/camjac251/tern-plugins/phone-sync
+```
+
+[How to set it up](phone-sync)
 
 ## Good to know
 

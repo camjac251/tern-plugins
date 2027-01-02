@@ -1,0 +1,8 @@
+schema = 1
+id = "phone-sync"
+name = "Phone Sync"
+version = "1.0.0"
+description = "Copies the plugins of your computer to your phone or tablet, and asks you first."
+icon = "refresh-cw"
+host = "host.luau"
+window = "window.luau"

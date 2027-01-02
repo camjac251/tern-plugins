@@ -13,19 +13,19 @@ depends = ["lint", "types", "test"]
 
 [tasks.lint]
 description = "Ruff, StyLua and Biome, without changing anything"
-run = ["uv run ruff check", "uv run ruff format --check", "stylua --check up-next chat-history lookout bar-fit", "biome check lookout"]
+run = ["uv run ruff check", "uv run ruff format --check", "stylua --check up-next chat-history lookout bar-fit phone-sync", "biome check lookout"]
 
 [tasks.format]
 description = "Fix what Ruff, StyLua and Biome can"
-run = ["uv run ruff check --fix", "uv run ruff format", "stylua up-next chat-history lookout bar-fit", "biome check --write lookout"]
+run = ["uv run ruff check --fix", "uv run ruff format", "stylua up-next chat-history lookout bar-fit phone-sync", "biome check --write lookout"]
 
 [tasks.types]
 description = "Check the Luau against Tern's types"
-run = "luau-lsp analyze --platform=standard --definitions=@tern=types/tern.d.luau --ignore='**/tests/**' up-next chat-history lookout bar-fit"
+run = "luau-lsp analyze --platform=standard --definitions=@tern=types/tern.d.luau --ignore='**/tests/**' up-next chat-history lookout bar-fit phone-sync"
 
 [tasks.test]
 description = "The tests, without Tern"
-run = ["uv run python -B -m unittest discover chat-history/tests", "bun test lookout", "lune run up-next/tests/run"]
+run = ["uv run python -B -m unittest discover chat-history/tests", "bun test lookout", "lune run up-next/tests/run", "lune run phone-sync/tests/run"]
 
 [tasks.test-tern]
 description = "Load the plugins in Tern itself, on a virtual screen (Linux with Tern and xvfb-run)"
