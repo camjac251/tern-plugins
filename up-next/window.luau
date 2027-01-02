@@ -314,7 +314,7 @@ local function tell(cx, host, op, id, act, undo)
 		if not undo then return end
 		undo()
 		later:toast("error", "That didn't work", "The machine it is on didn't take it. Try again.")
-		refresh(later, true)
+		refresh(later)
 	end)
 end
 
@@ -323,7 +323,7 @@ local function press(cx, host, row, act, byItself)
 	pressed[id] = { text = row.text, at = os.time() }
 	tell(cx, host, "press", row.id, act, if byItself then nil else function() pressed[id] = nil end)
 	tern.timer((HEARD + 1) * 1000, function(later)
-		if later then refresh(later, true) end
+		if later then refresh(later) end
 	end)
 end
 
