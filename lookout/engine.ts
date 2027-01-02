@@ -9,7 +9,7 @@ import * as github from "./github";
 import { type Chat, chatOf, type Look, lookAt, next, openChats, STATE, type Watch } from "./looks";
 
 /** A folder here means that a chat is being opened right now. Chat History opens chats too, and looks here as well. */
-const OPENING = path.join(path.dirname(STATE), "tern-plugins/opening");
+const OPENING = path.join(path.dirname(STATE), "tern-plugins/opening.sqlite");
 /** What Up Next lists (see its README), and the folder where it puts what you press. */
 const SHOWN = path.join(path.dirname(STATE), "up-next/watching/lookout.json");
 const MINUTE = 60_000;
@@ -19,6 +19,7 @@ const LONGEST = 5 * MINUTE;
 const WAKES = 12; // a day, for one watch: more is a loop, not news
 const TRIES = 3; // looks in a row that didn't work before you hear about it
 const REOPEN = 3 * MINUTE; // what a chat gets to come up before it is opened again
+const LOCKED = 20_000; // how long it waits while another chat is being opened
 const REOPEN_MOST = 360 * MINUTE; // the longest it waits for that, after many times
 const AGAIN = 5 * MINUTE; // news omp refused, such as while you stopped the chat, comes back after this
 const SHORTEST = 5 * MINUTE; // for a rhythm that starts a chat
@@ -242,18 +243,24 @@ async function tabs(tern: string): Promise<{ chat: string; block: number; asleep
  * open already stays as it is, because a second copy would write to the same file. Says whether Tern could be asked.
  */
 async function bringUp(chat: string, front: boolean): Promise<boolean> {
-	const door = path.join(OPENING, chat);
-	fs.mkdirSync(OPENING, { recursive: true, mode: 0o700 });
+	fs.mkdirSync(path.dirname(OPENING), { recursive: true, mode: 0o700 });
+	// Chat History opens chats too. Whoever holds this opens one, and the lock goes with the program that holds it.
+	const lock = new Database(OPENING);
 	try {
-		fs.mkdirSync(door);
-	} catch {
-		// Somebody else opens it, unless that was long ago and only the folder is left.
-		if (Date.now() - fs.statSync(door).mtimeMs < MINUTE) return false;
-	}
-	try {
-		return await openIn(chat, front);
+		for (const until = Date.now() + LOCKED; ; ) {
+			try {
+				lock.run("BEGIN IMMEDIATE");
+				break;
+			} catch {
+				if (Date.now() > until) return false;
+				await Bun.sleep(100);
+			}
+		}
+		const open = await openIn(chat, front);
+		lock.run("ROLLBACK");
+		return open;
 	} finally {
-		fs.rmSync(door, { recursive: true, force: true });
+		lock.close();
 	}
 }
 
@@ -316,7 +323,8 @@ function list() {
 		if (!chatOf(one.chat)) dues.push(reopens(one.chat));
 		if (one.ready + DEAF > now) dues.push(one.ready + DEAF);
 	}
-	write(path.join(STATE, "due"), dues.length > 0 ? String(Math.min(...dues)) : "0");
+	// A closed chat that was never opened may be opened at once. Zero means that there is nothing to do.
+	write(path.join(STATE, "due"), dues.length > 0 ? String(Math.max(1, Math.min(...dues))) : "0");
 }
 
 // Operations
@@ -422,7 +430,7 @@ export async function watch(given: Ask): Promise<Made> {
 		one.ends = times ? undefined : moment(ends, now);
 		if (!times && !(one.ends && one.ends > now))
 			throw new Error('ends is a length or a time, such as "3d" or "friday 18:00", or "5 times" for a rhythm.');
-		if (one.rhythm && one.ends && one.due > one.ends) throw new Error("It would end before its first time.");
+		if (when !== undefined && one.ends && one.due > one.ends) throw new Error("It would end before its first time.");
 	}
 	let tried: Look["tried"];
 	if (when === undefined) {
@@ -469,7 +477,7 @@ export function end({ id }: { id: number }): string | undefined {
 		const [one] = watches("live = 1 AND id = ?", id);
 		if (!one) return undefined;
 		keep({ ...one, live: false });
-		db().query("DELETE FROM news WHERE watch = ?").run(id);
+		db().query("UPDATE news SET state = 'done' WHERE watch = ?").run(id);
 		return one;
 	});
 	publish();
@@ -481,11 +489,15 @@ export async function round({ only }: { only?: number } = {}) {
 	const at = Date.now();
 	const due = change(() => {
 		// A time comes when it comes: looking at it early would use it up.
-		const some = watches().filter(one => (only === undefined ? one.due <= at : one.id === only && one.sort !== "time"));
+		// Neither is one looked at twice at once: until `due` it belongs to the look that is under way.
+		const some = watches().filter(one =>
+			only === undefined ? one.due <= at : one.id === only && one.sort !== "time" && !(one.claim && one.due > at),
+		);
 		for (const one of some) {
 			one.claim = crypto.randomUUID();
 			keep({ ...one, due: at + CLAIM });
 		}
+		// Until then a row stays, as its number would be given to other news: a chat may still be about to say it took it.
 		db()
 			.query("DELETE FROM news WHERE state = 'done' AND at < ?")
 			.run(at - KEPT);
@@ -497,7 +509,7 @@ export async function round({ only }: { only?: number } = {}) {
 	await lookAt(due, (one, look) =>
 		change(() => {
 			const [now] = watches("live = 1 AND id = ?", one.id);
-			if (now?.claim === one.claim) settle(one, look);
+			if (now?.claim === one.claim) settle({ ...one, claim: undefined }, look);
 		}),
 	);
 	await deliver();
@@ -561,7 +573,8 @@ export function seen({ id = 0, chat = "" }: { id?: number; chat?: string }) {
 
 /** Throws away what a chat should have acted on, because you said so. */
 export function drop({ id }: { id: number }) {
-	db().query("DELETE FROM news WHERE state IN ('held', 'ready') AND watch = ?").run(id);
+	// What came since isn't in the sidebar yet.
+	db().query("UPDATE news SET state = 'done' WHERE state = 'ready' AND watch = ?").run(id);
 	publish();
 }
 

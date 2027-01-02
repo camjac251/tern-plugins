@@ -1,3 +1,4 @@
+import { Database } from "bun:sqlite";
 import { afterAll, afterEach, beforeEach, expect, setSystemTime, test } from "bun:test";
 import * as fs from "node:fs";
 import * as os from "node:os";
@@ -448,6 +449,7 @@ test("looking right away looks at one thing, and never uses up a time", async ()
 test("a rhythm with an end comes its last time before it, and not at it", async () => {
 	expect(start({ when: "every day 9:00", ends: "1h", task: "Report" })).rejects.toThrow("before its first time");
 	await start({ when: "every day 9:00", ends: "1d", task: "Report" });
+	expect(start({ when: "in 2h", ends: "1h", name: "Tea" })).rejects.toThrow("before its first time");
 	wait(23 * 60 + 1);
 	await round();
 	expect(take({ chat: CHAT }).act).toContain("This watch is over.");
@@ -539,6 +541,89 @@ test("what a chat has to act on waits until it has it, unless you throw it away"
 	drop({ id: id! });
 	expect(take({ chat: CHAT }).act).toBe("");
 	expect(rows()).toEqual([]);
+});
+
+test("a chat that says late what it took never takes news that came since", async () => {
+	const first = path.join(home, `first-${chats}`);
+	const { id } = await start({ run: `test -f ${first}`, task: "First" });
+	fs.writeFileSync(first, "");
+	wait(6);
+	await round();
+	const late = engine.take({ chat: CHAT }).act.ids;
+	drop({ id: id! });
+	const second = path.join(home, `second-${chats}`);
+	await start({ run: `test -f ${second}`, task: "Second" });
+	fs.writeFileSync(second, "");
+	wait(6);
+	await round();
+	engine.took({ ids: late });
+	expect(take({ chat: CHAT }).act).toContain("Second");
+});
+
+test("throwing news away leaves what came since", async () => {
+	github(pull());
+	const { id } = await start({ on: "#12", task: "Tidy up" });
+	github(pull({ comments: { nodes: [wrote("c1", "ann", "First")] } }));
+	wait(6);
+	await round();
+	wait(2);
+	await round();
+	github(pull({ comments: { nodes: [wrote("c1", "ann", "First"), wrote("c2", "ann", "Second")] } }));
+	wait(6);
+	await round();
+	drop({ id: id! });
+	const { act } = await hears();
+	expect(act).toContain("Second");
+	expect(act).not.toContain("First");
+});
+
+test("looking now leaves alone what is being looked at", async () => {
+	const ran = path.join(home, `ran-${chats}`);
+	const { id } = await start({ run: `echo x >> ${ran}; sleep 0.5; false`, name: "Slow" });
+	wait(6);
+	const going = round();
+	await Bun.sleep(200);
+	await round({ only: id });
+	await going;
+	expect(fs.readFileSync(ran, "utf8")).toBe("x\nx\n");
+	await round({ only: id });
+	expect(fs.readFileSync(ran, "utf8")).toBe("x\nx\nx\n");
+});
+
+test("a chat that closes before it heard its news is opened", async () => {
+	const flag = path.join(home, `flag-${chats}`);
+	await start({ run: `test -f ${flag}`, task: "Go on" });
+	present(CHAT);
+	fs.writeFileSync(flag, "");
+	wait(6);
+	await round();
+	fs.rmSync(path.join(home, "state/lookout/chats", `${CHAT}.json`));
+	await start({ run: "false" });
+	const due = Number(fs.readFileSync(path.join(home, "state/lookout/due"), "utf8"));
+	expect(due > 0 && due <= Date.now()).toBe(true);
+	await round();
+	expect(fs.readFileSync(opened, "utf8")).toContain("new tab");
+	take({ chat: CHAT });
+});
+
+test("a chat waits to be opened while Chat History opens one", async () => {
+	const flag = path.join(home, `flag-${chats}`);
+	await start({ run: `test -f ${flag}`, task: "Go on" });
+	fs.writeFileSync(flag, "");
+	wait(6);
+	fs.mkdirSync(path.join(home, "state/tern-plugins"), { recursive: true });
+	using lock = new Database(path.join(home, "state/tern-plugins/opening.sqlite"));
+	lock.run("BEGIN IMMEDIATE");
+	const going = round();
+	await Bun.sleep(400);
+	expect(fs.existsSync(opened)).toBe(false);
+	// By now it is open there, so it gets no second tab.
+	fs.writeFileSync(inTabs, JSON.stringify([{ pane: 12, omp_session_file: `/x/2026_${CHAT}.jsonl` }]));
+	lock.run("ROLLBACK");
+	await going;
+	expect(fs.existsSync(opened)).toBe(false);
+	fs.writeFileSync(inTabs, "{}");
+	take({ chat: CHAT });
 });
 
 test("a chat comes up soon after Tern is back", async () => {
