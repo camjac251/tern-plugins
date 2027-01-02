@@ -5,6 +5,7 @@ stylua = "2.7.0"
 "github:JohnnyMorganz/luau-lsp" = "1.71.0"
 biome = "2.6"
 bun = "1.5"
+"github:lune-org/lune" = "0.11.2"
 
 [tasks.check]
 description = "Everything below"
@@ -20,11 +21,11 @@ run = ["uv run ruff check --fix", "uv run ruff format", "stylua up-next chat-his
 
 [tasks.types]
 description = "Check the Luau against Tern's types"
-run = "luau-lsp analyze --platform=standard --definitions=@tern=types/tern.d.luau up-next chat-history lookout bar-fit"
+run = "luau-lsp analyze --platform=standard --definitions=@tern=types/tern.d.luau --ignore='**/tests/**' up-next chat-history lookout bar-fit"
 
 [tasks.test]
-description = "The tests of Chat History and Lookout"
-run = ["uv run python -B -m unittest discover chat-history/tests", "bun test lookout"]
+description = "The tests, without Tern"
+run = ["uv run python -B -m unittest discover chat-history/tests", "bun test lookout", "lune run up-next/tests/run"]
 
 [tasks.test-tern]
 description = "Load the plugins in Tern itself, on a virtual screen (Linux with Tern and xvfb-run)"

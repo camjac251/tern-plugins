@@ -1,13 +1,13 @@
 -- What a project and a chat are called.
 local M = {}
 
-M.repos = {} -- folder → the name of the repository it is in, as host.luau found it
+M.repos = {} -- machine → folder → the name of the repository it is in, as host.luau found it
 
-function M.project(cwd)
+function M.project(cwd, host)
 	local path = ((cwd or ""):gsub("\\", "/"):gsub("/+$", ""))
 	if path == "~" or path:match("^%a:$") or path:match("^/home/[^/]+$") or path:match("^%a*:?/Users/[^/]+$") then return nil end
 	-- A checkout like repo/worktrees/fix/issue still belongs to repo.
-	return path:match("/([^/]+)/%.?worktrees/") or M.repos[cwd] or path:match("([^/]+)$")
+	return path:match("/([^/]+)/%.?worktrees/") or (M.repos[host] or {})[cwd] or path:match("([^/]+)$")
 end
 
 function M.key(text) return (text:lower():gsub("[ _-]", "")) end

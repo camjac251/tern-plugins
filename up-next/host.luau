@@ -46,7 +46,6 @@ local function summary(run, now)
 		ended = seconds(ended, now),
 		stages = run.stages,
 		stage = stage + 1,
-		started = run.stage >= 0,
 		helpers = helpers,
 		done = done,
 		total = total,
@@ -130,18 +129,25 @@ local function watched(now)
 		local from = file:match("^([%w%-_]+)%.json$")
 		local good, found = pcall(function() return if from then tern.json.decode(tern.fs.read(WATCHING .. file)).rows else {} end)
 		for _, row in if good and type(found) == "table" then found else {} do
+			-- One that is not as the README says is left out, and takes no other with it.
+			if type(row) ~= "table" or not row.id or type(row.name) ~= "string" then continue end
 			table.insert(rows, {
 				id = `{from}/{row.id}`,
 				name = row.name,
-				text = row.text,
+				text = tostring(row.text or ""),
 				state = row.state,
 				session = row.session,
-				ago = seconds(row.at, now),
+				ago = seconds(tonumber(row.at), now),
 				keep = row.keep,
 			})
 		end
 	end
 	return rows
+end
+
+-- Says it is done only once the file is there.
+local function put(ev, path)
+	tern.fs.write(path, ""):next(function(_, err) ev:reply({ error = err }) end)
 end
 
 tern.on("message", function(ev)
@@ -170,15 +176,12 @@ tern.on("message", function(ev)
 	if ask.op == "press" then
 		local from, one = tostring(ask.id):match("^([%w%-_]+)/([%w%-_]+)$")
 		local act = tostring(ask.act):match("^%a+$")
-		if from and act then tern.fs.write(`{WATCHING}{from}/{act}-{one}`, "") end
-		return {}
+		if not (from and act) then return { error = "unknown watch" } end
+		return put(ev, `{WATCHING}{from}/{act}-{one}`)
 	end
 	local id = type(ask.id) == "string" and ask.id:match("^[%w%-_]+$")
 	if not id then return { error = "unknown run" } end
-	if ask.op == "stop" then
-		tern.fs.write(RUNS .. id .. ".stop", "")
-	elseif ask.op == "seen" then
-		pcall(tern.fs.remove, RUNS .. id .. ".json")
-	end
-	return {}
+	if ask.op == "stop" then return put(ev, RUNS .. id .. ".stop") end
+	if ask.op == "seen" then tern.fs.remove(RUNS .. id .. ".json"):next(function(_, err) ev:reply({ error = err }) end) end
+	return nil
 end)

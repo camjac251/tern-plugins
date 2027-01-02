@@ -10,15 +10,21 @@ local kinds = {} -- tab → "agent", or the kind of block it shows
 local crowded = {} -- projects with more than one agent tab
 local agentOf = {} -- tab → its agent's folder and task, also while a file beside the agent is in front
 local byRemote = false -- whether Tern groups the side tabs by git remote
-local folders = {} -- where the tabs are
-local headed = {} -- folder → whether it is a checkout whose repository then heads its tabs
+local hostOf = {} -- pane → the machine it is on
+local folders = {} -- machine → where its tabs are
+local headed = {} -- machine → folder → whether it is a checkout whose repository then heads its tabs
+
+local function under(map, host)
+	map[host] = map[host] or {}
+	return map[host]
+end
 
 -- What a tab is called, and the same with its task when its project has several agents. With `other`, an agent beside
 -- the one the tab is named for: what that one is called.
 local function names(tab, other)
 	local agent = other or agentOf[tab.id]
 	local title = if agent then agent.title else task(tab.title)
-	local project = projectFolder(if agent then agent.cwd else tab.cwd)
+	local project = projectFolder(if agent then agent.cwd else tab.cwd, hostOf[if agent then agent.pane else tab.pane])
 	local named = if not other and tab.name and tab.name ~= "" then tab.name else nil
 	if not project then
 		local name = named or (if title ~= "" then title else project)
@@ -37,8 +43,9 @@ tern.chrome.tab_title(function(tab)
 	-- Files, pages and other blocks already have a good title of their own.
 	if kind ~= "agent" and kind ~= "terminal" then return if tab.name ~= "" then tab.name else nil end
 	local agent = agentOf[tab.id]
-	if agent and byRemote and headed[agent.cwd] and agent.title ~= "" then
-		local project = projectFolder(agent.cwd)
+	local host = agent and hostOf[agent.pane]
+	if agent and byRemote and (headed[host] or {})[agent.cwd] and agent.title ~= "" then
+		local project = projectFolder(agent.cwd, host)
 		if not tab.name or tab.name == "" or (project and key(tab.name) == key(project)) then return agent.title end
 		return tab.name
 	end
@@ -46,7 +53,7 @@ tern.chrome.tab_title(function(tab)
 	return label
 end)
 
--- The to-do list above the tabs: agents that wait on you, then agents that finished while you were elsewhere.
+-- The to-do list under the tabs: agents that wait on you, then agents that finished while you were elsewhere.
 local asked = {} -- pane → when its agent began to wait; false when that was before this plugin loaded
 local finished = {} -- pane → { at, failed }, until you open the tab or check it off
 local boxes = {} -- pane → the box last shown for it
@@ -127,7 +134,7 @@ local function sortKinds(cx, agents, tabs)
 		local tab = agent.tab and tabs[agent.tab]
 		if tab and not owners[tab.id] then
 			found[tab.id], owners[tab.id] = "agent", { pane = agent.pane, cwd = agent.cwd, title = task(agent.title) }
-			local project = projectFolder(agent.cwd)
+			local project = projectFolder(agent.cwd, hostOf[agent.pane])
 			if project then
 				count[project] = (count[project] or 0) + 1
 				if count[project] > 1 then many[project] = true end
@@ -192,18 +199,18 @@ local function quietMachines(cx)
 end
 
 -- Tern reads the name of a machine it connects from its list of saved ones, which disconnecting took it out of. A list
--- that cannot be read is left alone.
+-- that cannot be read is left alone. Gives the writing, if there is any, to wait for.
 local function save(address)
 	local folder, slash = tern.plugin.dir:match("^(.*)([/\\])plugins[/\\][^/\\]+[/\\]?$")
 	local path = folder .. slash .. "hosts"
 	local text = tern.fs.read(path)
 	for line in text:gmatch("[^\r\n]+") do
-		if line:match("^%S+") == address then return end
+		if line:match("^%S+") == address then return nil end
 	end
 	if text:sub(-1) ~= "\n" then
 		text ..= "\n"
 	end
-	tern.fs.write(path, text .. address .. "\t" .. known[address] .. "\n")
+	return tern.fs.write(path, text .. address .. "\t" .. known[address] .. "\n")
 end
 
 local function goHome(cx)
@@ -223,16 +230,20 @@ local EARLY = 12 -- misses: until then the half there may still be starting
 local stopped, forgotten = {}, {} -- run → when you pressed Stop; run → true once seen
 local lively = false -- whether there may be a run to follow
 local watches = {} -- host → what add-ons there watch for your chats, and what they have to tell
-local pressed = {} -- watch → what you pressed for it, until its machine has heard
+local pressed = {} -- watch → what its row said when you pressed it, and when: it goes at once, and comes back if nothing came of it
+local HEARD = 60 -- seconds its machine has for that
 
 local function sentence(text) return text:sub(1, 1):upper() .. (text:sub(2):gsub("%-", " ")) end
 local RANK = { quiet = 1, failed = 2, working = 3, done = 4 }
 
-local function card(run)
+local function card(run, host)
 	local over = run.state ~= "running"
 	local stage = run.stages[run.stage]
 	local out = {
-		id = run.id,
+		-- Two machines can have a run with the same id.
+		id = `{host}:{run.id}`,
+		run = run.id,
+		order = tonumber(run.id:match("%d+$")) or 0,
 		workflow = run.name,
 		session = run.session,
 		name = sentence(run.name),
@@ -294,15 +305,23 @@ local function card(run)
 	return out
 end
 
-local function tell(cx, host, op, id, act)
-	pcall(function()
-		cx.hosts:send(host, { op = op, id = id, act = act }):next(function() end)
+-- `undo` is for what you pressed: then you hear it when the machine didn't take it.
+local function tell(cx, host, op, id, act, undo)
+	cx.hosts:send(host, { op = op, id = id, act = act }, { timeout_ms = 10000 }):next(function(answer, err, later)
+		err = err or (type(answer) == "table" and answer.error)
+		if not err then return end
+		tern.log.warn(`{op}: {err}`)
+		if not undo then return end
+		undo()
+		later:toast("error", "That didn't work", "The machine it is on didn't take it. Try again.")
+		refresh(later, true)
 	end)
 end
 
-local function press(cx, host, row, act)
-	pressed[row.id] = row.text
-	tell(cx, host, "press", row.id, act)
+local function press(cx, host, row, act, byItself)
+	local id = `{host}:{row.id}`
+	pressed[id] = { text = row.text, at = os.time() }
+	tell(cx, host, "press", row.id, act, if byItself then nil else function() pressed[id] = nil end)
 end
 
 -- News first. What belongs to the chat you are looking at has been read there.
@@ -310,18 +329,21 @@ local function watchRows(cx, files, focused)
 	local out = {}
 	for host, rows in watches do
 		for _, row in rows do
-			if pressed[row.id] == row.text then continue end
-			pressed[row.id] = nil
-			local pane = row.session and files[row.session]
+			local id = `{host}:{row.id}`
+			local was = pressed[id]
+			if was and was.text == row.text and os.time() - was.at < HEARD then continue end
+			pressed[id] = nil
+			local pane = row.session and files[`{host}:{row.session}`]
 			if row.state == "news" and not row.keep and pane and pane == focused then
-				press(cx, host, row, "seen")
+				press(cx, host, row, "seen", true)
 				continue
 			end
 			table.insert(out, {
-				id = row.id,
+				id = id,
 				name = row.name,
 				text = row.text,
 				state = row.state,
+				keep = row.keep,
 				pane = pane and tostring(pane),
 				age = if row.ago then age(0, row.ago) else "",
 			})
@@ -334,10 +356,10 @@ end
 local function watchPressed(cx, act, id)
 	for host, rows in watches do
 		for _, row in rows do
-			if row.id ~= id then continue end
+			if `{host}:{row.id}` ~= id then continue end
 			local pane
 			for _, agent in cx.agents:list() do
-				if row.session and agent.omp_session_file == row.session then pane = agent.pane end
+				if row.session and agent.omp_session_file == row.session and hostOf[agent.pane] == host then pane = agent.pane end
 			end
 			if act == "open" and pane then
 				cx.layout:focus(pane)
@@ -353,12 +375,11 @@ end
 
 local function askRuns(cx)
 	local bells, now, there = cx.settings:get("quiet_hosts") or {}, os.time(), {}
-	local where = {}
-	for folder in folders do
-		table.insert(where, folder)
-	end
 	for _, host in cx.hosts:list() do
-		local id = host.id
+		local id, where = host.id, {}
+		for folder in folders[id] or {} do
+			table.insert(where, folder)
+		end
 		if not (host.address and table.find(bells, host.address)) then there[id] = true end
 		if host.state ~= "connected" then
 			misses[id], askAgain[id] = nil, nil
@@ -373,9 +394,10 @@ local function askRuns(cx)
 				end
 				misses[id], askAgain[id] = nil, nil
 				local changed = false
+				local heads, repos = under(headed, id), under(naming.repos, id)
 				for folder, one in answer.folders or {} do
-					changed = changed or headed[folder] ~= one.headed or naming.repos[folder] ~= one.name
-					headed[folder], naming.repos[folder] = one.headed, one.name
+					changed = changed or heads[folder] ~= one.headed or repos[folder] ~= one.name
+					heads[folder], repos[folder] = one.headed, one.name
 				end
 				if changed then
 					tern.chrome.refresh()
@@ -383,7 +405,7 @@ local function askRuns(cx)
 				end
 				local cards = {}
 				for _, run in answer.runs or {} do
-					local ok, one = pcall(card, run)
+					local ok, one = pcall(card, run, id)
 					if ok then
 						-- A run that goes on keeps its name, so what you pressed for it before no longer counts.
 						if one.state == "running" then
@@ -427,11 +449,11 @@ local function flowCards(cx, files, focused, now)
 	local cards = {}
 	for host, list in runs do
 		for _, one in list do
-			local pane = files[one.session]
+			local pane = files[`{host}:{one.session}`]
 			if not pane or forgotten[one.id] then continue end
 			if one.read and pane == focused then
 				forgotten[one.id] = true
-				tell(cx, host, "seen", one.id)
+				tell(cx, host, "seen", one.run)
 				continue
 			end
 			one.pane = tostring(pane)
@@ -439,7 +461,7 @@ local function flowCards(cx, files, focused, now)
 			table.insert(cards, one)
 		end
 	end
-	table.sort(cards, function(a, b) return a.id:match("%d+$") < b.id:match("%d+$") end)
+	table.sort(cards, function(a, b) return if a.order == b.order then a.id < b.id else a.order < b.order end)
 	return cards
 end
 
@@ -482,6 +504,12 @@ end
 
 local function model(cx)
 	local tabs, now, agents = {}, os.time(), {}
+	hostOf = {}
+	for _, host in cx.hosts:list() do
+		for _, pane in host.panes do
+			hostOf[pane] = host.id
+		end
+	end
 	for _, agent in cx.agents:list() do
 		if coding(agent) then table.insert(agents, agent) end
 	end
@@ -500,10 +528,10 @@ local function model(cx)
 	folders = {}
 	for _, tab in cx.session:tabs() do
 		tabs[tab.id] = tab
-		if tab.cwd and tab.cwd ~= "" then folders[tab.cwd] = true end
+		if tab.cwd and tab.cwd ~= "" and hostOf[tab.pane] then under(folders, hostOf[tab.pane])[tab.cwd] = true end
 	end
 	for _, agent in agents do
-		if agent.cwd and agent.cwd ~= "" then folders[agent.cwd] = true end
+		if agent.cwd and agent.cwd ~= "" and hostOf[agent.pane] then under(folders, hostOf[agent.pane])[agent.cwd] = true end
 	end
 	for i, tab in tabOrder(cx) do
 		spot[tab] = i
@@ -514,14 +542,14 @@ local function model(cx)
 	local focused = cx.session:focused()
 	local here = focused and cx.session:tab_of(focused)
 	if focused and not muted[focused] then home = focused end
-	local files = {} -- session file → its chat
+	local files = {} -- machine and session file → its chat
 	for _, agent in agents do
 		local pane = agent.pane
-		if agent.omp_session_file then files[agent.omp_session_file] = pane end
+		if agent.omp_session_file then files[`{hostOf[pane]}:{agent.omp_session_file}`] = pane end
 		local tab = agent.tab and tabs[agent.tab]
 		local title = task(agent.title)
 		local owner = tab and agentOf[tab.id]
-		local _, label = names(tab or agent, if owner and owner.pane ~= pane then { cwd = agent.cwd, title = title } else nil)
+		local _, label = names(tab or agent, if owner and owner.pane ~= pane then { pane = pane, cwd = agent.cwd, title = title } else nil)
 		local machine = muted[pane]
 		if machine then
 			if not loaded and agent.alert and agent.state == "idle" then finished[pane] = finished[pane] or {} end
@@ -584,6 +612,7 @@ local function model(cx)
 				row.code = b.code and (if b.whole then b.code else short(b.code))
 				row.whole, row.own, row.several = b.whole, b.own ~= nil, b.several
 				row.submit, row.next, row.finish = b.submit, b.next, b.finish
+				row.ask = `{b.sf}:{b.at}` -- another question gets a row of its own, also with the same words
 				for _, choice in b.choices do
 					table.insert(row.choices, { label = choice.label, on = choice.on })
 				end
@@ -700,47 +729,51 @@ local function failed(cx, pane, why)
 end
 
 -- Types an answer of your own: opens omp's field for one, fills it, and submits once omp shows exactly that text. In a
--- form with more questions it is only filled in.
+-- form with more questions it is only filled in. A form has its field in the question itself, and an older card opens a
+-- dialog for it, which has to be a new one. Whenever it can't tell that this is still the same question, it sends nothing.
 local sending = {}
+local DIALOG = "dock/composer/dialog"
 local function answer(cx, pane, b, text)
 	if sending[pane] then return end
+	local function stop(later)
+		sending[pane] = nil
+		return failed(later, pane, "Your answer was not sent. Finish it in its tab.")
+	end
+	local ok, before = pcall(piece, cx, pane, DIALOG, 1)
+	if not b.form and (not ok or before) then return stop(cx) end
 	sending[pane] = true
 	if b.list then cx.session:event(pane, { ev = "activate", sf = b.sf, id = b.list, item = b.own }) end
-	local tries, filled = 0, false
+	local tries, into = 0, nil -- `into`: the field it was typed in
 	local function step(later)
 		if not later then
 			sending[pane] = nil
 			return
 		end
 		tries += 1
+		local still = box(later, pane)
+		if still and mark(still) ~= mark(b) then return stop(later) end
 		local field, submit
-		local ok, root = pcall(piece, later, pane, if b.form then "dock/composer/ask" else "dock/composer")
-		if ok and root then
+		local found, root = pcall(piece, later, pane, if b.form then "dock/composer/ask" else DIALOG)
+		if found and root and (still or not b.form) then
 			each(root, function(n)
-				if not b.form and not n.id:match("^dock/composer/dialog/") then return end
-				if n.k == "editor" or n.k == "input" then field = n end
+				if (n.k == "editor" or n.k == "input") and (not b.form or n.id:sub(1, #b.at + 1) == b.at .. "/") then field = n end
 				if n.id:match("/submit$") then submit = n end
 			end)
 		end
-		if field and not filled then
-			filled = true
-			-- Something typed there before, or another question by now: leave both alone.
-			local still = box(later, pane)
-			if flat(field.p.text) ~= "" or (still and mark(still) ~= mark(b)) then
-				sending[pane] = nil
-				return failed(later, pane, "Your answer was not sent. Finish it in its tab.")
-			end
+		if field and not into then
+			-- Something typed there before stays.
+			if flat(field.p.text) ~= "" then return stop(later) end
+			into = field.id
 			later:run(pane, "\27[200~" .. text .. "\27[201~")
+		elseif into and field and field.id ~= into then
+			return stop(later)
 		elseif field and submit and flat(field.p.text) == text then
 			if not b.form or b.sole then later.session:event(pane, { ev = "action", sf = b.sf, id = submit.id, act = "submit" }) end
 			sending[pane] = nil
 			return soon()
 		end
 		-- A chat in another tab redraws only every second or so.
-		if tries > 80 then
-			sending[pane] = nil
-			return failed(later, pane, "Your answer was not sent. Finish it in its tab.")
-		end
+		if tries > 80 then return stop(later) end
 		tern.timer(100, step)
 	end
 	tern.timer(100, step)
@@ -767,9 +800,8 @@ local turns = {} -- address → how often it was asked, so that an answer to an 
 local function link(cx, what, address)
 	local turn = (turns[address] or 0) + 1
 	turns[address], trying[address] = turn, nil
-	if what == "on" then
-		trying[address] = "connecting"
-		pcall(save, address)
+	local function add(cx)
+		if turn ~= turns[address] then return end
 		local ok, answer = pcall(function() return cx.hosts:add(address) end)
 		if ok then
 			answer:next(function(_, err, later)
@@ -782,6 +814,16 @@ local function link(cx, what, address)
 			end)
 		else
 			trying[address] = "lost"
+			refresh(cx, true)
+		end
+	end
+	if what == "on" then
+		trying[address] = "connecting"
+		local ok, writing = pcall(save, address)
+		if ok and writing then
+			writing:next(function(_, _, later) add(later) end)
+		else
+			add(cx)
 		end
 	else
 		pcall(function() cx.hosts:disconnect(address) end)
@@ -805,12 +847,12 @@ local function flow(cx, what, id)
 		cx.layout:focus(pane)
 	elseif what == "stop" then
 		stopped[id] = os.time()
-		tell(cx, host, "stop", id)
+		tell(cx, host, "stop", one.run, nil, function() stopped[id] = nil end)
 		refresh(cx, true)
 	elseif what == "seen" then
 		forgotten[id], finished[pane] = true, nil
 		cx.session:clear_alert(pane)
-		tell(cx, host, "seen", id)
+		tell(cx, host, "seen", one.run, nil, function() forgotten[id] = nil end)
 		refresh(cx, true)
 	elseif what == "resume" then
 		-- Text you had not sent yet stays: the chat opens instead.
@@ -821,8 +863,8 @@ end
 
 local function heard(ev, cx)
 	if ev.key == "draft" then
-		local pane, some = ev.value:match("^(%d+)(.*)")
-		drafts[pane] = if some ~= "" then os.time() else nil
+		local pane, some = ev.value:match("^(%d+) (%a+)$")
+		drafts[pane] = if some == "some" then os.time() else nil
 		return
 	elseif ev.key == "bar" then
 		open = ev.value == "open"
@@ -933,10 +975,12 @@ function refresh(cx, own)
 		byRemote = grouped
 		tern.chrome.refresh()
 	end
-	for folder in folders do
-		if headed[folder] == nil then
-			headed[folder] = false
-			listen(100)
+	for host, there in folders do
+		for folder in there do
+			if under(headed, host)[folder] == nil then
+				headed[host][folder] = false
+				listen(100)
+			end
 		end
 	end
 	local text = tern.json.encode(now)

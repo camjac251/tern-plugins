@@ -116,9 +116,10 @@ button.arrow:hover { color: var(--t1); }
 .donerow .tall .text { -webkit-line-clamp: 3; color: var(--t2); }
 .watch:hover .name { color: var(--t1); }
 .watch.trouble .text { color: var(--bad-ink); }
-.watch .link { color: var(--t3); background: none; }
-.watch .link:hover { color: var(--t1); background: var(--fill-3); }
-.watch .link.sure { color: var(--bad-ink); }
+.donerow .tall + .link { margin-top: 3px; }
+:is(.watch, .donerow) .link { color: var(--t3); background: none; }
+:is(.watch, .donerow) .link:hover { color: var(--t1); background: var(--fill-3); }
+:is(.watch, .donerow) .link.sure { color: var(--bad-ink); }
 .bar.idle .dot { background: var(--t3); }
 .calm { margin-bottom: 4px; }
 .calmline { display: flex; align-items: baseline; gap: 8px; width: 100%; padding: 5px 10px; border-radius: 9px; font-size: 12px; line-height: 17px; color: var(--t3); }

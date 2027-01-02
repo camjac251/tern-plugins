@@ -39,8 +39,8 @@ Keep one file in `~/.local/state/up-next/watching/<name>.json` on the machine th
 { "rows": [{ "id": "7", "name": "Nightly backup", "text": "Not yet", "state": "watching", "session": "/path/to/the/chat.jsonl" }] }
 ```
 
-- `state` is `watching`, `trouble` when you can't look at it, or `news`. News also needs `at`, the time it came, in milliseconds since 1970. It counts as read once you look at its chat, unless it has `"keep": true`.
-- A press becomes an empty file `<name>/<act>-<id>` next to it, which you remove. `open` asks for the chat to be opened, `seen` says the news was read, and `end` stops watching.
+- `state` is `watching`, `trouble` when you can't look at it, or `news`. News also needs `at`, the time it came, in milliseconds since 1970. It counts as read once you look at its chat. With `"keep": true` its chat still has to act on it: then it stays, and has Drop instead of a tick.
+- A press becomes an empty file `<name>/<act>-<id>` next to it, which you remove. `open` asks for the chat to be opened, `seen` says the news was read, `end` stops watching, and `drop` throws news with `keep` away.
 
 </details>
 

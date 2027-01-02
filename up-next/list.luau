@@ -75,8 +75,17 @@ local function answers(ui, item)
 end
 
 local function shape(item)
-	local parts =
-		{ item.kind, item.text, item.code or "", tostring(item.whole), tostring(item.own), tostring(item.submit), tostring(item.next), tostring(item.finish) }
+	local parts = {
+		item.kind,
+		item.ask or "",
+		item.text,
+		item.code or "",
+		tostring(item.whole),
+		tostring(item.own),
+		tostring(item.submit),
+		tostring(item.next),
+		tostring(item.finish),
+	}
 	for _, choice in item.choices or {} do
 		table.insert(parts, choice.label)
 	end
@@ -272,20 +281,23 @@ local doneRows = {} -- pane → whether its row, and what it said, are built
 local function done(ui)
 	local finished = last.finished
 	if #finished <= SHOWN then all = false end
-	local many = if open or all then #finished else math.min(#finished, SHOWN)
-	local want, still = {}, {}
-	for i = 1, many do
-		still[finished[i].pane] = true
-		table.insert(want, "dg-" .. finished[i].pane)
+	-- One you are writing a reply in stays, also when newer ones push it down.
+	local shown, want, still = {}, {}, {}
+	for i, item in finished do
+		if i <= SHOWN or open or all or (typed[item.pane] or "") ~= "" then
+			table.insert(shown, item)
+			table.insert(want, "dg-" .. item.pane)
+			still[item.pane] = true
+		end
 	end
+	local many = #shown
 	for pane in doneRows do
 		if not still[pane] then
 			drop(ui, "donerows", "dg-" .. pane)
 			doneRows[pane], typed[pane] = nil, nil
 		end
 	end
-	for i = 1, many do
-		local item = finished[i]
+	for _, item in shown do
 		local id, group = item.pane, "dg-" .. item.pane
 		if not doneRows[id] then
 			el(ui, group, "donerows", "div")
@@ -381,14 +393,19 @@ end
 -- What other add-ons watch for your chats: one line that unfolds, and a row of its own for each that has news.
 local watched = { rows = {}, news = {} }
 local unfoldedWatches = false
-local sure = nil -- the watch whose Stop was pressed once
+local sure = nil -- the watch whose Stop or Drop was pressed once
 local watchedFrom = nil -- what the rows were built from
+-- A button for what nothing brings back, which asks once more.
+local function twice(ui, key, parent, one, text, label)
+	button(ui, key, parent, if sure == one.id then "link sure" else "link", if sure == one.id then "Sure?" else text, label .. one.name)
+end
+
 local function watching(ui)
 	watched = { rows = {}, news = {} }
 	local parts = { tostring(unfoldedWatches), tostring(sure) }
 	for _, one in last.watched do
 		table.insert(if one.state == "news" then watched.news else watched.rows, one)
-		for _, part in { one.id, one.name, one.text, one.state, one.age } do
+		for _, part in { one.id, one.name, one.text, one.state, one.age, tostring(one.keep) } do
 			table.insert(parts, part)
 		end
 	end
@@ -403,13 +420,21 @@ local function watching(ui)
 	for i, one in watched.news do
 		el(ui, "wgroup-" .. i, "wnews", "div", "donegroup")
 		el(ui, "wrow-" .. i, "wgroup-" .. i, "div", "donerow")
-		button(ui, "wseen-" .. i, "wrow-" .. i, "hit", nil, "Mark " .. one.name .. " as seen")
-		el(ui, "wmark-" .. i, "wseen-" .. i, "span", "mark check ask", "✓")
+		if one.keep then
+			-- Its chat still has to act on it, so there is nothing to tick off.
+			el(ui, "wseen-" .. i, "wrow-" .. i, "span", "hit")
+			el(ui, "wmark-" .. i, "wseen-" .. i, "span", "mark", "!")
+			ui.attr("wmark-" .. i, "aria-hidden", "true")
+		else
+			button(ui, "wseen-" .. i, "wrow-" .. i, "hit", nil, "Mark " .. one.name .. " as seen")
+			el(ui, "wmark-" .. i, "wseen-" .. i, "span", "mark check ask", "✓")
+		end
 		button(ui, "wnew-" .. i, "wrow-" .. i, "to tall")
 		el(ui, "wntop-" .. i, "wnew-" .. i, "span", "top")
 		el(ui, "wnname-" .. i, "wntop-" .. i, "span", "name", one.name)
 		el(ui, "wnage-" .. i, "wntop-" .. i, "span", "age", one.age)
 		el(ui, "wntext-" .. i, "wnew-" .. i, "span", "text", one.text)
+		if one.keep then twice(ui, "wdrop-" .. i, "wrow-" .. i, one, "Drop", "Throw away the news of ") end
 	end
 	local count = #watched.rows
 	ui.classes("watchnews", if #watched.news == 0 then "none" else "done")
@@ -423,14 +448,7 @@ local function watching(ui)
 		button(ui, "wopen-" .. i, "wline-" .. i, "to tall")
 		el(ui, "wname-" .. i, "wopen-" .. i, "span", "name", one.name)
 		el(ui, "wtext-" .. i, "wopen-" .. i, "span", "text", one.text)
-		button(
-			ui,
-			"wend-" .. i,
-			"wline-" .. i,
-			if sure == one.id then "link sure" else "link",
-			if sure == one.id then "Sure?" else "Stop",
-			"Stop watching " .. one.name
-		)
+		twice(ui, "wend-" .. i, "wline-" .. i, one, "Stop", "Stop watching ")
 	end
 end
 
@@ -679,11 +697,10 @@ local function event(ui, ev)
 	elseif ev.key == "whead" then
 		unfoldedWatches = not unfoldedWatches
 		watching(ui)
-	elseif kind == "wend" or kind == "wopen" or kind == "wnew" or kind == "wseen" then
+	elseif kind == "wend" or kind == "wopen" or kind == "wnew" or kind == "wseen" or kind == "wdrop" then
 		local one = (if kind == "wend" or kind == "wopen" then watched.rows else watched.news)[tonumber(pane)]
 		if not one or pressed then return end
-		if kind == "wend" and sure ~= one.id then
-			-- Nothing brings a stopped watch back, so Stop asks once more.
+		if (kind == "wend" or kind == "wdrop") and sure ~= one.id then
 			sure = one.id
 			watching(ui)
 			ui.after(4000, function(later)
@@ -699,7 +716,11 @@ local function event(ui, ev)
 			close(ui)
 			go(ui, one.pane)
 		end
-		ui.send("watch", "click", (if kind == "wend" then "end" elseif kind == "wseen" then "seen" else "open") .. " " .. one.id)
+		ui.send(
+			"watch",
+			"click",
+			(if kind == "wend" then "end" elseif kind == "wdrop" then "drop" elseif kind == "wseen" then "seen" else "open") .. " " .. one.id
+		)
 	elseif kind == "machine" then
 		local machine = shownMachines[tonumber(pane)]
 		if #machine.rows > 0 then
@@ -738,7 +759,7 @@ local function event(ui, ev)
 		settle(ui)
 	elseif ev.ev == "input" then
 		typed[pane] = ev.value
-		ui.send("draft", "input", pane .. ev.value:sub(1, 1))
+		ui.send("draft", "input", pane .. (if ev.value == "" then " none" else " some"))
 	elseif ev.ev == "keydown" then
 		if ev.value == "Enter" and typed[pane] then ui.send("reply-" .. pane, "submit", typed[pane]) end
 	elseif kind == "send" then

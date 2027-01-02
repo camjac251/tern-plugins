@@ -5,10 +5,29 @@ local function plain(text)
 	return text
 end
 
+-- Whether a line has letters, in any script, and not only signs such as "·", "—" or an emoji.
+local function worded(line) return line:match("[%w\195-\225\227-\237]") ~= nil end
+
 local function short(text)
 	text = text:gsub("%s+", " "):gsub("^ ", ""):gsub(" $", "")
 	local cut = utf8.offset(text, 141)
 	return if cut then text:sub(1, cut - 1) .. "…" else text
+end
+
+-- The first or the last so many bytes of a text, without cutting a letter in two.
+local function inside(text, at) return (text:byte(at) or 0) // 64 == 2 end
+local function head(text, count)
+	while inside(text, count + 1) do
+		count -= 1
+	end
+	return text:sub(1, count)
+end
+local function tail(text, count)
+	local from = #text - count + 1
+	while inside(text, from) do
+		from += 1
+	end
+	return text:sub(from)
 end
 
 -- The box an omp chat waits on, read from what omp draws in its pane: its question, its choices, its buttons.
@@ -141,6 +160,7 @@ local function readBox(cx, pane, fresh)
 			found.text, found.submit = "That's every card", true
 			return found
 		end
+		found.at = top.id
 		found.text = said(byRole(top, "omp.swipe.copy")[1] or top)
 		found.steps = (tonumber(top.id:match("k(%d+)$")) or 0) + 1 .. " of " .. #byRole(root, "omp.swipe.pips")
 		for _, stamp in byRole(top, "omp.swipe.stamp") do
@@ -158,6 +178,7 @@ local function readBox(cx, pane, fresh)
 		and (byRole(open, "omp.ask.question")[1] or (field and byRole(field, "omp.ask.label")[1]) or byRole(open, "omp.ask.legend")[1] or texts[#texts])
 	if question and (list or field) then
 		found.kind, found.text, found.list, found.form = "ask", said(question):gsub(" %*$", ""), list and list.id, field ~= nil
+		found.at = (field or list).id
 		local steps = byRole(root, "omp.ask.card.progress")[1]
 		found.steps = steps and said(steps)
 		for _, item in ipairs(list and list.c or {}) do
@@ -165,7 +186,7 @@ local function readBox(cx, pane, fresh)
 			if p.role == "omp.ask.check" then found.several = true end
 			if (p.role or ""):match("^omp%.ask%.other") or item.id:match("/other$") then
 				found.own = item.id
-			else
+			elseif not p.disabled then -- one that is off can't be picked, and Submit would send another
 				table.insert(found.choices, { id = item.id, label = flat(p.label), on = p.icon == "check" or (field ~= nil and p.tone == "accent") })
 			end
 		end
@@ -214,11 +235,12 @@ local function free(cx, pane)
 	return ok and input ~= nil and input.k == "editor" and flat(input.p.text) == ""
 end
 
--- Whether two readings are the same question, so that an answer never lands on another one.
+-- Whether two readings are the same question, so that an answer never lands on another one. Two can have the same words,
+-- so its place in the card counts too.
 local function mark(b)
-	local out = { b.kind, b.text, b.code or "", tostring(b.whole) }
+	local out = { b.kind, b.sf or "", b.at or "", b.text, b.code or "", tostring(b.whole) }
 	for _, choice in b.choices do
-		table.insert(out, choice.label)
+		table.insert(out, (choice.id or choice.act) .. " " .. choice.label)
 	end
 	return table.concat(out, "\0")
 end
@@ -227,7 +249,7 @@ end
 local function question(text)
 	local found
 	for sentence in (plain(text):gsub("([.!?])%s+", "%1\n")):gmatch("[^\n]+") do
-		if sentence:match("%?[%s\"')]*$") then found = sentence end
+		if sentence:match("%?[%s\"')]*$") or sentence:match("？%s*$") then found = sentence end
 	end
 	return found and short(found)
 end
@@ -236,14 +258,14 @@ end
 local function closing(message)
 	local last
 	for line in plain(message):gmatch("[^\n]+") do
-		if line:match("%w") then last = line end
+		if worded(line) then last = line end
 	end
 	return last and question(last)
 end
 
 local function opening(message)
 	for line in plain(message):gmatch("[^\n]+") do
-		if line:match("%w") then
+		if worded(line) then
 			local sentence = line:match("^.-[.!?]%f[%s]")
 			return short(if sentence and #sentence > 24 then sentence else line)
 		end
@@ -255,18 +277,17 @@ end
 local function lastWords(message)
 	local out = {}
 	for line in plain(message):gmatch("[^\n]+") do
-		if line:match("%w") then table.insert(out, (line:gsub("^%s+", ""))) end
+		if worded(line) then table.insert(out, (line:gsub("^%s+", ""))) end
 	end
 	local text = table.concat(out, "\n")
-	if #text > 1200 then text = text:sub(1, 1200):gsub("[\128-\255]+$", "") .. "…" end
-	return text
+	return if #text > 1200 then head(text, 1200) .. "…" else text
 end
 
 -- The last message without the line omp ends a turn with: "12.4s · 553 tok · $0.07 this turn".
 local function lastMessage(agent)
 	local text = agent.last_message or ""
 	-- Only how it opens and ends is shown.
-	if #text > 4000 then text = text:sub(1, 2000):gsub("[\128-\255]+$", "") .. "\n" .. text:sub(-2000):gsub("^[\128-\191]+", "") end
+	if #text > 4000 then text = head(text, 2000) .. "\n" .. tail(text, 2000) end
 	local rest, last = text:match("^(.*)\n([^\n]*)$")
 	if not last then
 		rest, last = "", text
