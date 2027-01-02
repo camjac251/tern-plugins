@@ -188,3 +188,52 @@ button.arrow:hover { color: var(--t1); }
 .fl-seen:is(:hover, :focus-visible) .fl-ring { color: light-dark(#fff, #15171c); background: var(--ok); }
 .is-broke .fl-seen:is(:hover, :focus-visible) .fl-ring { background: var(--bad); }
 .is-stopped .fl-seen:is(:hover, :focus-visible) .fl-ring { background: var(--t3); }
+
+/* Tern's phone layout. Its drawer scrolls as a whole, and its rows are this tall, with their text this far in. */
+@media (max-width: 600px) {
+	:scope { padding: 4px 0 6px; }
+	.todo { padding: 4px 0; font-size: 16px; line-height: 21px; }
+	.stay, .donerows, .kept .donerows, .teams, .fl-all { max-height: none; overflow: visible; }
+	.stay { margin: 0 0 8px; padding: 12px 0 0; }
+	.head { padding: 0 8px 8px; font-size: 14px; }
+	.mark { width: 22px; height: 22px; margin: 11px 0 0 12px; font-size: 13px; line-height: 22px; }
+	.mark.check, .donerow .mark { line-height: 19px; }
+	.body { padding: 11px 12px 13px 12px; }
+	.age, .more, .clear, .link, .tall .text, .fl-time, .fl-for { font-size: 13px; line-height: 18px; }
+	.text, .line, .said, .kid, .fl { font-size: 14px; line-height: 19px; }
+	.code { font-size: 13px; line-height: 18px; }
+	.opts, .acts { gap: 8px; margin-top: 10px; }
+	.opt, .act { min-height: 44px; padding: 10px 16px; border-radius: 12px; font-size: 15px; line-height: 20px; }
+	.act.submit { margin-top: 10px; }
+	.field { margin-top: 10px; padding: 1px 1px 1px 14px; border-radius: 12px; }
+	.reply { padding: 11px 0; font-size: 16px; line-height: 21px; }
+	.send { width: 42px; height: 42px; font-size: 16px; line-height: 42px; }
+	.bar { min-height: 48px; padding: 10px 14px; border-radius: 12px; font-size: 15px; line-height: 20px; }
+	.donerow, .team, .whead, .pick .name { font-size: 15px; line-height: 20px; }
+	.donerow .mark { width: 22px; height: 22px; margin: 0 0 0 12px; font-size: 13px; }
+	.donerow .hit { padding: 11px 10px 11px 0; }
+	.donerow .to { padding: 12px 4px 12px 2px; }
+	.donerow .to.tall { padding: 11px 9px 12px 2px; font-size: 15px; line-height: 20px; }
+	.donerow .tall + .link { margin-top: 2px; }
+	.to.tall { padding: 11px 6px 12px 44px; font-size: 15px; line-height: 20px; }
+	.whead { min-height: 44px; }
+	.said { max-height: 190px; margin: 0 12px 4px 46px; }
+	.donegroup .field { margin: 10px 12px 4px 46px; }
+	.donefoot { padding: 0 2px 0 46px; }
+	.more, .clear, .link { padding: 13px 12px; }
+	.arrow { width: 44px; height: 44px; font-size: 18px; line-height: 42px; }
+	.pick { padding: 12px 12px 12px 2px; }
+	.kids { margin-left: 21px; }
+	.kid { padding: 12px 10px 12px 8px; }
+	.calmline { padding: 12px 14px; font-size: 15px; line-height: 20px; }
+	.calmline.in { padding-left: 46px; }
+	.fl-name, .fl-answer { font-size: 15px; line-height: 20px; }
+	.fl-open { padding-top: 12px; }
+	.fl-gut { width: 46px; }
+	.fl-where { margin-left: 46px; }
+	.fl-act { height: 44px; padding: 12px; font-size: 14px; line-height: 20px; }
+	.fl-arrow { width: 44px; font-size: 18px; }
+	.fl-foot { height: auto; min-height: 44px; padding: 0; }
+	.fl-more { height: 44px; }
+	.fl-fold { max-height: none; }
+}

@@ -1,7 +1,7 @@
 schema = 1
 id = "up-next"
 name = "Up Next"
-version = "1.2.1"
+version = "1.3.0"
 description = "Shows under your tabs which coding agents need you, and lets you answer them there. Also lists what finished and what is still working."
 icon = "list-checks"
 host = "host.luau"
