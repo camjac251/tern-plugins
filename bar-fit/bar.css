@@ -26,9 +26,8 @@
 	#widgetbar:not(.editing) .wg:is([data-widget='cpu'], [data-widget='memory'], [data-widget='gpu']) { display: none; }
 }
 
-/* Just logo and number. */
+/* Just logo and number, but for a limit that is filling up. */
 @media (max-width: 1100px) {
-	#widgetbar:not(.editing) {
-		.wg-usage-m, .wg-usage-r, .wg-usage-k, .wg[data-widget='git'] { display: none; }
-	}
+	#widgetbar:not(.editing) :is(.wg-usage-m, .wg-usage-r, .wg-usage-k):not(.wg-usage-win:is([data-level='warn'], [data-level='bad']) *),
+	#widgetbar:not(.editing) .wg[data-widget='git'] { display: none; }
 }
