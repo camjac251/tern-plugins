@@ -4,6 +4,7 @@ Reading them all takes a while, so what was said is copied into an index that on
 index can be deleted; it is built again.
 """
 
+import contextlib
 import fcntl
 import functools
 import json
@@ -13,6 +14,9 @@ import shutil
 import sqlite3
 import subprocess
 import sys
+import tempfile
+import time
+import traceback
 import uuid
 from collections import Counter
 from datetime import datetime, timezone
@@ -22,12 +26,15 @@ from sources import TOOLS
 
 HOME = Path.home()
 STATE = Path(os.environ.get("XDG_STATE_HOME") or HOME / ".local/state") / "chat-history"
+OPENING = STATE.parent / "tern-plugins/opening"  # a folder for each chat being opened, which Lookout looks at too
 SCRATCH = ("/tmp/", "/var/tmp/")  # chats that scripts and tests start
 PROGRAMS = (HOME / ".local/bin", HOME / ".bun/bin", HOME / ".opencode/bin", Path("/opt/homebrew/bin"), Path("/usr/local/bin"))
 NATIVE = ("claude", "codex", "agy", "opencode", "pi")  # the tools Tern can show in its own chat
+GONE = "This chat is no longer there."
 TURNS = 8
 FOUND = 200
-RESUMED = re.compile(r"(?:-r|-s|resume|--conversation|--session)[ =](?:\w+:)?([\w-]{8,})")
+RESUMED = re.compile(r"(?:\s-r|\s-s|resume|--conversation|--session)[ =](?:\w+:)?(\S{8,})")
+PLAIN = re.compile(r"\w[\w.-]*")  # what a chat's id looks like, which goes into commands and file names
 VERSION = 1
 SCHEMA = """
 CREATE TABLE chats(path TEXT PRIMARY KEY, tool TEXT, id TEXT, title TEXT DEFAULT '', cwd TEXT DEFAULT '', branch TEXT DEFAULT '',
@@ -39,6 +46,8 @@ CREATE VIRTUAL TABLE words USING fts5(text, content='said', content_rowid='n', t
 CREATE TRIGGER said_in AFTER INSERT ON said BEGIN INSERT INTO words(rowid, text) VALUES (new.n, new.text); END;
 CREATE TRIGGER said_out AFTER DELETE ON said BEGIN INSERT INTO words(words, rowid, text) VALUES ('delete', old.n, old.text); END;
 """
+# What couldn't be read: a chat as it was then, or all of a tool, by its id. It is tried again later, or once it changes.
+TROUBLE = "CREATE TABLE IF NOT EXISTS trouble(path TEXT PRIMARY KEY, stamp TEXT, times INTEGER, later REAL)"
 
 
 def connect():
@@ -54,6 +63,7 @@ def connect():
                 for table in ("words", "said", "chats"):
                     db.execute(f"DROP TABLE IF EXISTS {table}")
                 db.executescript(SCHEMA + f"PRAGMA user_version = {VERSION};")
+    db.execute(TROUBLE)
     return db
 
 
@@ -63,15 +73,28 @@ def locked():
     return lock
 
 
+def tidy(value):
+    """What the index can hold: half an emoji, which a cut off text may end in, is no text to it."""
+    return value.encode(errors="replace").decode() if isinstance(value, str) else value
+
+
+def missed(db, path, stamp):
+    """Notes what couldn't be read, with the error for the log, and waits longer each time before it tries again."""
+    traceback.print_exc()
+    times = (db.execute("SELECT times FROM trouble WHERE path = ?", (path,)).fetchone() or [0])[0] + 1
+    later = time.time() + min(600 * 2**times, 86400)
+    db.execute("INSERT OR REPLACE INTO trouble VALUES (?, ?, ?, ?)", (path, stamp, times, later))
+
+
 def names(db):
     """Brings the list up to date without reading what was said."""
-    with db:
-        for tool in TOOLS.values():
-            known = dict(db.execute("SELECT path, stamp FROM chats WHERE tool = ?", (tool.id,)))
-            try:
+    for tool in TOOLS.values():
+        known = dict(db.execute("SELECT path, stamp FROM chats WHERE tool = ?", (tool.id,)))
+        try:
+            with db:
                 for chat in tool.chats(known):
                     path = chat["path"]
-                    if known.pop(path, None) != chat["stamp"]:
+                    if known.pop(path, None) != chat["stamp"] and PLAIN.fullmatch(chat.get("id", "unknown")):
                         chat = {"tool": tool.id, **chat}
                         db.execute(
                             f"INSERT INTO chats({', '.join(chat)}) VALUES ({', '.join('?' * len(chat))}) ON CONFLICT(path) DO UPDATE SET "
@@ -81,14 +104,15 @@ def names(db):
                                 for key in chat
                                 if key not in ("path", "at") and not (key == "title" and not chat[key])
                             ),
-                            [int(value) if isinstance(value, bool) else value for value in chat.values()],
+                            [value if key == "path" else tidy(value) for key, value in chat.items()],
                         )
-            except (OSError, sqlite3.Error) as err:  # a tool that cannot be read keeps what was known of it
-                print(f"{tool.id}: {err}", file=sys.stderr)
-                continue
-            for path in known:
-                db.execute("DELETE FROM said WHERE path = ?", (path,))
-                db.execute("DELETE FROM chats WHERE path = ?", (path,))
+                for path in known:
+                    for table in ("said", "chats", "trouble"):
+                        db.execute(f"DELETE FROM {table} WHERE path = ?", (path,))
+                db.execute("DELETE FROM trouble WHERE path = ?", (tool.id,))
+        except Exception:  # whatever is wrong with one tool's files, its chats stay as they were and the rest goes on
+            with db:
+                missed(db, tool.id, "")
 
 
 def read_on(db, chat):
@@ -101,9 +125,9 @@ def read_on(db, chat):
     for place, what, at, value in tool.read(path, start):
         end = place
         if what in ("user", "assistant"):
-            said.append((path, what, at, value))
+            said.append((path, what, at, tidy(value)))
         elif what:
-            facts[what] = value
+            facts[what] = tidy(value)
     title = facts.get("title") or chat["title"] or facts.get("title if none") or ""
     first = chat["first"] if start else ""
     first = first or next((text[:200] for _, role, _, text in said if role == "user"), "")
@@ -113,8 +137,10 @@ def read_on(db, chat):
             db.execute("DELETE FROM said WHERE path = ?", (path,))
         db.executemany("INSERT INTO said(path, role, at, text) VALUES (?, ?, ?, ?)", said)
         db.execute(
-            "UPDATE chats SET done = stamp, read = ?, at = coalesce(?, at), first = ?, title = ?, branch = ?, copy_of = ? WHERE path = ?",
+            # It may have gained more since: what was read is the chat as it was when this began.
+            "UPDATE chats SET done = ?, read = ?, at = coalesce(?, at), first = ?, title = ?, branch = ?, copy_of = ? WHERE path = ?",
             (
+                chat["stamp"],
                 end,
                 max(times, default=None),
                 first,
@@ -124,10 +150,21 @@ def read_on(db, chat):
                 path,
             ),
         )
+        db.execute("DELETE FROM trouble WHERE path = ?", (path,))
 
 
 def behind(db):
-    return db.execute("SELECT * FROM chats WHERE done <> stamp AND NOT script ORDER BY at DESC").fetchall()
+    return db.execute(
+        "SELECT chats.* FROM chats LEFT JOIN trouble USING (path, stamp) WHERE done <> stamp AND NOT script AND coalesce(later, 0) < ?"
+        " ORDER BY at DESC",
+        (time.time(),),
+    ).fetchall()
+
+
+def unread(db):
+    """How many chats couldn't be read as they are now, and the tools whose chats couldn't even be listed."""
+    chats = db.execute("SELECT count(*) FROM trouble JOIN chats USING (path, stamp) WHERE NOT script").fetchone()[0]
+    return {"chats": chats, "tools": [id_ for (id_,) in db.execute("SELECT path FROM trouble WHERE stamp = ''") if id_ in TOOLS]}
 
 
 def program(name):
@@ -140,7 +177,7 @@ def tern(*args):
 
 
 def opened():
-    """Chat → the pane it is open in, asleep or not."""
+    """Chat → the pane it is open in, asleep or not. None when Tern can't say."""
     found = {}
 
     def walk(node):
@@ -154,7 +191,7 @@ def opened():
                     found[Path(path).stem.split("_", 1)[-1]] = pane
                 # Other tools, and an omp that is still starting, show which chat they have by how they were started.
                 elif asked := RESUMED.search(node.get("command") or " ".join(node.get("args") or [])):
-                    found.setdefault(asked[1], pane)
+                    found.setdefault(asked[1] if "/" not in asked[1] else Path(asked[1]).stem.split("_", 1)[-1], pane)
             for each in node.values():
                 walk(each)
 
@@ -163,6 +200,30 @@ def opened():
     except (OSError, ValueError, subprocess.SubprocessError):
         return None
     return found
+
+
+def pane_of(panes, id_):
+    """A chat can also be started with just the beginning of its id."""
+    return panes.get(id_) or next((pane for asked, pane in panes.items() if len(asked) >= 8 and id_.startswith(asked)), None)
+
+
+@contextlib.contextmanager
+def opening(id_):
+    """Whether nobody else is opening this chat right now. Opened twice, two programs would write to one file."""
+    door = OPENING / id_
+    OPENING.mkdir(mode=0o700, parents=True, exist_ok=True)
+    try:
+        door.mkdir()
+    except FileExistsError:
+        # An old one was left by a program that was stopped halfway.
+        with contextlib.suppress(FileNotFoundError):
+            if time.time() - door.stat().st_mtime < 60:
+                yield False
+                return
+    try:
+        yield True
+    finally:
+        shutil.rmtree(door, ignore_errors=True)
 
 
 def short(path):
@@ -221,16 +282,14 @@ def label(chat):
 
 def find(db, query="", tool="", project="", limit=150, **_):
     """The chats to show, newest first, and how many each tool and project has. Projects come in the order you last used them."""
-    panes, shown, seen, copies = opened(), [], set(), {}
+    panes, shown, seen = opened() or {}, [], set()
     for chat in db.execute(
-        "SELECT tool, id, title, cwd, branch, at, first, copy_of FROM chats WHERE NOT script AND id <> '' AND (first <> '' OR done = '') ORDER BY at DESC"
+        "SELECT path, tool, id, title, cwd, branch, at, first, copy_of FROM chats WHERE NOT script AND id <> '' AND (first <> '' OR done = '') ORDER BY at DESC"
     ):
         if chat["id"] in seen or (chat["cwd"] + "/").startswith(SCRATCH):
             continue
         seen.add(chat["id"])
         shown.append(chat)
-        if chat["copy_of"]:
-            copies.setdefault(chat["copy_of"], chat)
     home = {chat["id"]: place(chat["cwd"]) for chat in shown}
     here = [chat for chat in shown if not project or home[chat["id"]]["name"] == project]
     tools = Counter(chat["tool"] for chat in here)
@@ -244,9 +303,9 @@ def find(db, query="", tool="", project="", limit=150, **_):
             words = f"{label(chat)} {spot['name'].replace('-', ' ')} {chat['cwd']} {chat['branch'] or spot.get('branch', '')}".lower()
             if all(term in words for term in terms):
                 named.append(chat)
-        passages = search(db, query)
+        passages = search(db, query, [chat["path"] for chat in here])
         taken, by_id = {chat["id"] for chat in named}, {chat["id"]: chat for chat in here}
-        said = [by_id[id_] for id_ in passages if id_ in by_id and id_ not in taken]
+        said = [by_id[id_] for id_ in passages if id_ not in taken]
         here = named + said
         groups = ["By name"] * len(named) + ["Said in the chat"] * len(said)
     else:
@@ -268,8 +327,7 @@ def find(db, query="", tool="", project="", limit=150, **_):
                 "at": chat["at"],
                 "group": group,
                 "passage": passages.get(chat["id"]),
-                "pane": (panes or {}).get(chat["id"]),
-                "copy": chat["id"] in copies,
+                "pane": pane_of(panes, chat["id"]),
                 "copied": bool(chat["copy_of"]),
             }
         )
@@ -280,17 +338,20 @@ def find(db, query="", tool="", project="", limit=150, **_):
         "tools": [{"id": id_, "count": tools[id_]} for id_ in TOOLS if any(chat["tool"] == id_ for chat in shown)],
         "projects": [{"id": name, "count": count} for name, count in projects.items()],
         "left": len(behind(db)),
+        "unread": unread(db),
     }
 
 
-def search(db, query):
-    """Chats in which one message has every word, best match first, with that passage."""
+def search(db, query, paths):
+    """Those of the chats in which one message has every word, best match first, with that passage."""
     terms = re.findall(r"\w+", query)
     found = {}
+    db.execute("CREATE TEMP TABLE fits(path TEXT PRIMARY KEY) WITHOUT ROWID")
+    db.executemany("INSERT INTO fits VALUES (?)", ((path,) for path in paths))
     for id_, passage in (
         db.execute(
             "SELECT chats.id, snippet(words, 0, char(1), char(2), '…', 16) FROM words JOIN said ON said.n = words.rowid"
-            " JOIN chats ON chats.path = said.path WHERE words MATCH ? ORDER BY rank LIMIT 3000",
+            " JOIN fits ON fits.path = said.path JOIN chats ON chats.path = said.path WHERE words MATCH ? ORDER BY rank",
             (" ".join(f'"{term}"*' for term in terms),),
         )
         if terms
@@ -323,6 +384,8 @@ def recap(id_):
 def show(db, id_):
     """Where a chat was and how it ended: what you said, and what the agent said last before you spoke again."""
     chat = get(db, id_)
+    if not chat:
+        return {"error": GONE}
     turns = []
     for role, text in db.execute("SELECT role, text FROM said WHERE path = ? ORDER BY n DESC", (chat["path"],)):
         if turns and role == turns[-1]["role"] == "assistant":
@@ -346,46 +409,69 @@ def show(db, id_):
         "sent": sent or 0,
         "from": (origin["tool"] if origin else None),
         "read": chat["done"] != "",
+        "missed": db.execute("SELECT 1 FROM trouble WHERE path = ? AND stamp = ?", (chat["path"], chat["stamp"])).fetchone() is not None,
         "can": {"omp": program("omp") is not None, "own": program(TOOLS[chat["tool"]].program) is not None},
     }
 
 
+def transcript(db, chat, folder):
+    """What was said in a chat, the way Claude Code writes it."""
+    last = None
+    for n, (role, at, text) in enumerate(db.execute("SELECT role, at, text FROM said WHERE path = ? ORDER BY n", (chat["path"],))):
+        id_ = str(uuid.uuid5(uuid.NAMESPACE_OID, f"{chat['id']} {n}"))
+        when = datetime.fromtimestamp(at or chat["at"], timezone.utc).isoformat(timespec="milliseconds")
+        yield {
+            "parentUuid": last,
+            "isSidechain": False,
+            "type": role,
+            "uuid": id_,
+            "sessionId": chat["id"],
+            "cwd": str(folder),
+            "message": {"role": role, "content": [{"type": "text", "text": text}]},
+            "timestamp": when.replace("+00:00", "Z"),
+        }
+        last = id_
+    yield {"type": "custom-title", "customTitle": label(chat)[:200], "sessionId": chat["id"]}
+
+
 def copy(db, chat, folder):
     """Makes an omp chat of another tool's. omp reads Claude Code's, so the others are first written the way it does."""
-    path = chat["path"]
-    if chat["tool"] != "claude":
-        path, last = STATE / "copies" / f"{chat['id']}.jsonl", None
-        path.parent.mkdir(mode=0o700, exist_ok=True)
-        with open(path, "w", opener=lambda name, flags: os.open(name, flags, 0o600)) as file:
-            for n, (role, at, text) in enumerate(db.execute("SELECT role, at, text FROM said WHERE path = ? ORDER BY n", (chat["path"],))):
-                id_ = str(uuid.uuid5(uuid.NAMESPACE_OID, f"{chat['id']} {n}"))
-                file.write(
-                    json.dumps(
-                        {
-                            "parentUuid": last,
-                            "isSidechain": False,
-                            "type": role,
-                            "uuid": id_,
-                            "sessionId": chat["id"],
-                            "cwd": str(folder),
-                            "message": {"role": role, "content": [{"type": "text", "text": text}]},
-                            "timestamp": datetime.fromtimestamp(at or chat["at"], timezone.utc)
-                            .isoformat(timespec="milliseconds")
-                            .replace("+00:00", "Z"),
-                        }
-                    )
-                    + "\n"
-                )
-                last = id_
-            file.write(json.dumps({"type": "custom-title", "customTitle": label(chat)[:200], "sessionId": chat["id"]}) + "\n")
-    done = subprocess.run(
-        [program("omp") or "omp", "session", "import-claude", str(path), "--cwd", str(folder)], capture_output=True, text=True, timeout=120
-    )
-    if chat["tool"] != "claude":
-        Path(path).unlink()
+    with tempfile.TemporaryDirectory(dir=STATE) as private:
+        path = chat["path"]
+        if chat["tool"] != "claude":
+            path = Path(private) / f"{chat['id']}.jsonl"
+            with path.open("w") as file:
+                file.writelines(json.dumps(entry) + "\n" for entry in transcript(db, chat, folder))
+        done = subprocess.run(
+            [program("omp") or "omp", "session", "import-claude", str(path), "--cwd", str(folder)],
+            capture_output=True,
+            text=True,
+            timeout=120,
+        )
     if done.returncode:
         raise RuntimeError((done.stderr or done.stdout).strip().split("\n")[-1] or "omp couldn't copy this chat.")
-    return Path(done.stdout.strip().split("\n")[-1]).stem.split("_", 1)[1]
+    made = Path(done.stdout.strip().split("\n")[-1])
+    id_ = made.stem.split("_", 1)[1]
+    with db:  # known at once, so that it is not copied again before the next time everything is listed
+        db.execute(
+            "INSERT OR IGNORE INTO chats(path, tool, id, title, cwd, copy_of, stamp, at) VALUES (?, 'omp', ?, ?, ?, ?, '', ?)",
+            (str(made), id_, label(chat)[:200], str(folder), chat["id"], chat["at"]),
+        )
+    return id_
+
+
+def copied(db, chat, folder):
+    """The omp chat that goes on with another tool's: the one made before, unless the chat went on without it."""
+    with locked():
+        names(db)
+        chat = get(db, chat["id"])
+        if not chat:
+            raise RuntimeError(GONE)
+        if chat["done"] != chat["stamp"]:  # a copy must have all of it
+            read_on(db, chat)
+            chat = get(db, chat["id"])
+        made = db.execute("SELECT id FROM chats WHERE copy_of = ? AND at >= ? ORDER BY at DESC", (chat["id"], chat["at"])).fetchone()
+        return made["id"] if made else copy(db, chat, folder)
 
 
 def native():
@@ -398,36 +484,35 @@ def native():
 
 
 def resume(db, id_, how="omp", stay=False, **_):
-    """Goes to the tab a chat is open in, else goes on with it in a new one: in omp, or in the tool it is from. A chat never
-    opens twice, because both would write to the same file."""
-    panes = opened()
-    if panes is None:
-        return {"error": "Tern didn't answer, so I can't tell whether this chat is already open."}
+    """Goes to the tab a chat is open in, else goes on with it in a new one: in omp, or in the tool it is from."""
     chat = get(db, id_)
+    if not chat:
+        return {"error": GONE}
     tool = TOOLS[chat["tool"]]
     folder = Path(chat["cwd"] or HOME)
     while not folder.is_dir():  # omp then asks whether to move the chat
         folder = folder.parent
     if how == "omp" and tool.id != "omp":
-        # A copy made before is the one to go on with, unless the chat went on without it.
-        made = db.execute("SELECT * FROM chats WHERE copy_of = ? AND at >= ? ORDER BY at DESC", (id_, chat["at"])).fetchone()
-        try:
-            id_ = made["id"] if made else copy(db, chat, folder)
-        except (OSError, RuntimeError, subprocess.SubprocessError) as err:
-            return {"error": str(err)}
+        id_ = copied(db, chat, folder)
         command = [program("omp") or "omp", "-r", id_]
     elif tool.id in NATIVE and native():
         command = [program("tern") or "tern", "acp", "--resume", f"{tool.id}:{id_}"]
     else:
         command = tool.resume(chat)
         command[0] = program(command[0]) or command[0]
-    if id_ in panes:
-        done = tern("focus", str(panes[id_]))
-        return {"error": done.stderr.strip()} if done.returncode else {"pane": panes[id_]}
-    done = tern("new", "tab", "--json", "--cwd", str(folder), "--", *command)
-    if done.returncode:
-        return {"error": done.stderr.strip()}
-    pane = json.loads(done.stdout)["block"]
+    with opening(id_) as free:
+        if not free:
+            return {"error": "It is being opened right now."}
+        panes = opened()
+        if panes is None:
+            return {"error": "Tern didn't answer, so I can't tell whether this chat is already open."}
+        if pane := pane_of(panes, id_):
+            done = tern("focus", str(pane))
+            return {"error": done.stderr.strip()} if done.returncode else {"pane": pane}
+        done = tern("new", "tab", "--json", "--cwd", str(folder), "--", *command)
+        if done.returncode:
+            return {"error": done.stderr.strip()}
+        pane = json.loads(done.stdout)["block"]
     if not stay:
         tern("focus", str(pane))
     return {"pane": pane}
@@ -443,21 +528,26 @@ def main(op, given="{}"):
     if op == "read":  # a part at a time, so that the page can show how far it is
         with locked():
             names(db)
-            until = datetime.now().timestamp() + ask.get("for", 3)
+            until = time.time() + ask.get("for", 3)
             for chat in behind(db):
                 try:
                     read_on(db, chat)
-                except (OSError, sqlite3.Error, ValueError) as err:
-                    print(f"{chat['tool']}: {err}", file=sys.stderr)
+                except Exception:  # whatever is wrong with one chat, the next one is read
                     with db:
-                        db.execute("UPDATE chats SET done = stamp WHERE path = ?", (chat["path"],))
-                if datetime.now().timestamp() > until:
+                        missed(db, chat["path"], chat["stamp"])
+                if time.time() > until:
                     break
         return find(db, **ask)
     if op == "show":
         return show(db, ask["id"])
     if op == "resume":
-        return resume(db, ask.pop("id"), **ask)
+        try:
+            return resume(db, ask.pop("id"), **ask)
+        except RuntimeError as err:
+            return {"error": str(err)}
+        except Exception:
+            traceback.print_exc()
+            return {"error": "That didn't work. Tern's log says what went wrong."}
     raise SystemExit(f"unknown: {op}")
 
 

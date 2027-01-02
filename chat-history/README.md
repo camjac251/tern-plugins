@@ -48,3 +48,5 @@ Claude Code and Codex write down which branch a chat was on. omp doesn't, so for
 ## Your chats stay on your machine
 
 The plugin only reads what your tools saved, and copies what was said into a search index at `~/.local/state/chat-history`. Nothing is sent anywhere. The first reading can take a few minutes if you have gigabytes of chats, and you can use the page meanwhile. You can delete that folder at any time, and it's built again the next time you open the page.
+
+If a chat can't be read, the page says so at the top, keeps what it knew of that chat, and tries again later.

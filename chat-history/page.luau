@@ -20,6 +20,8 @@ local function engine(op, args, done)
 		if err or not ok or type(answer) ~= "table" then
 			tern.log.warn("history: " .. tostring(err or (result and result.stderr)))
 			answer = { error = "Couldn't read your chats." }
+		elseif result.stderr ~= "" then
+			tern.log.warn("history: " .. result.stderr)
 		end
 		done(answer)
 	end)
@@ -80,11 +82,15 @@ local function take(s, cx, answer)
 	s.error = answer.error
 	if answer.rows then
 		s.rows, s.byId, s.loading = answer.rows, {}, false
-		s.matches, s.total, s.tools, s.projects, s.left = answer.matches, answer.total, answer.tools, answer.projects, answer.left
+		s.matches, s.total, s.tools, s.projects = answer.matches, answer.total, answer.tools, answer.projects
+		s.left, s.unread = answer.left, answer.unread
 		for _, chat in s.rows do
 			s.byId[chat.id] = chat
 		end
-		if not s.byId[s.on or ""] then s.on = s.rows[1] and s.rows[1].id end
+		if not s.byId[s.on or ""] then
+			local first = s.rows[s.on == "more" and s.asked or 1] or s.rows[1]
+			s.on = first and first.id
+		end
 		preview(s, cx)
 	end
 	cx:render()
@@ -131,6 +137,7 @@ end
 
 local function resume(s, cx, id, how, stay)
 	if id == "more" then
+		s.asked = #s.rows + 1 -- the first chat that is new then
 		s.limit += STEP
 		return look(s, cx)
 	end
@@ -158,7 +165,7 @@ local function facts(chat, shown)
 	add("From", if shown.from then { ui.span("omp"), ui.span(", copied from " .. TOOLS[shown.from].name, "muted") } else TOOLS[chat.tool].name)
 	if shown.folder then add("Folder", if shown.gone then { ui.span(shown.folder), ui.span("  no longer there", "warning") } else shown.folder) end
 	if shown.main then add("Worktree of", shown.main) end
-	local was, now = chat.branch or shown.branch, shown.now
+	local was, now = shown.branch, shown.now
 	if was then add("Branch", was) end
 	if now and now ~= was then add("Branch now", now) end
 	local first, last = date(shown.began or chat.at), date(chat.at)
@@ -187,7 +194,18 @@ local function side(s)
 	end
 	if shown.error then table.insert(talk, ui.text({ ui.span(shown.error, "muted") })) end
 	if shown.turns and #shown.turns == 0 then
-		table.insert(talk, ui.text({ ui.span(if shown.read then "Nothing was said in this chat." else "Reading this chat…", "muted") }))
+		table.insert(
+			talk,
+			ui.text({
+				ui.span(
+					if shown.missed
+						then "This chat couldn't be read. It is tried again later."
+						elseif shown.read then "Nothing was said in this chat."
+						else "Reading this chat…",
+					"muted"
+				),
+			})
+		)
 	end
 	return {
 		ui.node("col", { key = "side-" .. chat.id, role = "history.side" }, {
@@ -246,6 +264,19 @@ local function filters(s)
 	return if #s.tools > 1 then tabs else nil, scopes
 end
 
+-- What is still being read, or couldn't be.
+local function reading(s)
+	if s.left > 0 then return `reading {thousands(s.left)} more chats` end
+	if not s.unread then return nil end
+	local names = {}
+	for _, tool in s.unread.tools do
+		table.insert(names, TOOLS[tool].name)
+	end
+	if #names > 0 then return `couldn't list the chats of {table.concat(names, " and ")}` end
+	local chats = s.unread.chats
+	return if chats > 0 then `{thousands(chats)} {if chats == 1 then "chat" else "chats"} couldn't be read` else nil
+end
+
 local function view(s)
 	local items, order = list(s)
 	local tabs, scopes = filters(s)
@@ -281,7 +312,7 @@ local function view(s)
 				size = "screen",
 				layout = "cards",
 				title = "Chat History",
-				subtitle = if s.left > 0 then `reading {thousands(s.left)} more chats` else nil,
+				subtitle = reading(s),
 				icon = "history",
 				noun = "chats",
 				placeholder = "Search names, folders, branches and what was said",

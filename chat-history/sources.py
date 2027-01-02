@@ -4,6 +4,9 @@ A tool lists its chats with `chats(known)`: one dict each, with at least `path` 
 the chat does. `known` has the stamps from last time, so that a chat that did not change costs no reading. `read` goes
 through a chat from where the last reading ended and gives ("user" or "assistant", time, text) for what was said, and
 ("title", "branch", ...) for what it finds out on the way. Chats nobody typed in, such as those scripts start, are left out.
+
+These files belong to other programs, which change them as they like: a line in an unknown shape is skipped, and a file that
+can't be opened or is half written raises OSError or ValueError, which keeps what was known of it.
 """
 
 import contextlib
@@ -13,6 +16,7 @@ import re
 import sqlite3
 from contextlib import closing
 from datetime import datetime
+from functools import partial
 from pathlib import Path
 from urllib.parse import unquote, urlparse
 
@@ -25,8 +29,29 @@ def seconds(stamp):
         return stamp / 1000 if stamp > 1e11 else stamp
     try:
         return datetime.fromisoformat(stamp.replace("Z", "+00:00")).timestamp()
-    except (AttributeError, ValueError):
+    except (AttributeError, ValueError, OverflowError):
         return None
+
+
+def parsed(line):
+    """The entry a line holds, or an empty one."""
+    try:
+        entry = json.loads(line)
+    except (TypeError, ValueError, RecursionError):
+        return {}
+    return entry if isinstance(entry, dict) else {}
+
+
+def words(value):
+    return value if isinstance(value, str) else ""
+
+
+def described(chat, head):
+    """A chat with what its file says about it. One that can't be read now gets a stamp of its own, so that it is asked again."""
+    try:
+        return chat | head()
+    except (OSError, ValueError):
+        return chat | {"stamp": chat["stamp"] + ":unread"}
 
 
 def texts(content):
@@ -35,7 +60,7 @@ def texts(content):
         return [content]
     return [
         part["text"]
-        for part in content or []
+        for part in (content if isinstance(content, list) else [])
         if isinstance(part, dict) and isinstance(part.get("text"), str) and part.get("type") in (None, "text", "input_text", "output_text")
     ]
 
@@ -68,11 +93,11 @@ class Lines:
                 if not self.worth(line[:700]):
                     continue
                 try:
-                    entry = json.loads(line)
-                except ValueError:
+                    said = list(self.said(parsed(line)))
+                except (AttributeError, KeyError, TypeError):
                     continue
-                for what, at, value in self.said(entry):
-                    yield start, what, at, value
+                for what, at, value in said:
+                    yield start, what, at, words(value)
             yield start, None, None, None
 
     def files(self, found, known):
@@ -96,7 +121,7 @@ class Omp(Lines):
         for path, stamp, same, stat in self.files((self.root / "sessions").glob("*/*_*.jsonl"), known):
             chat = {"path": str(path), "stamp": stamp, "size": stat.st_size, "at": stat.st_mtime}
             if not same:
-                chat |= {"id": path.stem.split("_", 1)[1], **self.head(path)}
+                chat = described(chat | {"id": path.stem.split("_", 1)[1]}, partial(self.head, path))
             yield chat
 
     def head(self, path):
@@ -104,14 +129,11 @@ class Omp(Lines):
         title = cwd = ""
         with open(path, "rb") as file:
             for _ in range(3):
-                try:
-                    line = json.loads(file.readline())
-                except ValueError:
-                    break
+                line = parsed(file.readline())
                 if line.get("type") == "title":
-                    title = line.get("title") or title
+                    title = words(line.get("title")) or title
                 elif line.get("type") == "session":
-                    title, cwd = title or line.get("title") or "", line.get("cwd") or ""
+                    title, cwd = title or words(line.get("title")), words(line.get("cwd"))
         return {"title": re.sub(r"^[^\x00-\x7f]+ [A-Z0-9]+: ", "", title), "cwd": cwd}
 
     def worth(self, start):
@@ -120,7 +142,7 @@ class Omp(Lines):
         )
 
     def said(self, entry):
-        if entry["type"] == "custom":
+        if entry.get("type") == "custom":
             yield "copy of", None, (entry.get("data") or {}).get("sourceId") or ""
             return
         message = entry.get("message") or {}
@@ -152,20 +174,17 @@ class Claude(Lines):
         for path, stamp, same, stat in self.files((self.root / "projects").glob("*/*.jsonl"), known):
             chat = {"path": str(path), "stamp": stamp, "size": stat.st_size, "at": stat.st_mtime}
             if not same:
-                chat |= {"id": path.stem, **self.head(path)}
+                chat = described(chat | {"id": path.stem}, partial(self.head, path))
             yield chat
 
     def head(self, path):
         title = ""
         with contextlib.suppress(OSError, ValueError, AttributeError):  # a title you gave it, which Claude Code keeps beside the chat
-            title = json.loads((path.with_suffix("") / "custom-title.json").read_text()).get("customTitle") or ""
+            title = words(json.loads((path.with_suffix("") / "custom-title.json").read_text()).get("customTitle"))
         with open(path, "rb") as file:
             for _, line in zip(range(60), file):
-                try:
-                    entry = json.loads(line)
-                except ValueError:
-                    continue
-                if entry.get("cwd"):
+                entry = parsed(line)
+                if words(entry.get("cwd")):
                     return {"title": title, "cwd": entry["cwd"], "script": str(entry.get("entrypoint")).startswith("sdk")}
         return {"title": title, "cwd": "", "script": False}
 
@@ -285,31 +304,33 @@ class Gemini:
         for path, stamp, same, stat in Lines().files((self.root / "tmp").glob("*/chats/session-*.json*"), known):
             chat = {"path": str(path), "stamp": stamp, "size": stat.st_size, "at": stat.st_mtime}
             if not same:
-                head, _ = self.load(path)
-                try:
-                    cwd = (path.parent.parent / ".project_root").read_text().strip()
-                except OSError:
-                    cwd = ""
-                chat |= {"id": head.get("sessionId") or path.stem, "title": "", "cwd": cwd, "script": head.get("kind", "main") != "main"}
+                chat = described(chat, partial(self.head, path))
             yield chat
+
+    def head(self, path):
+        head, _ = self.load(path)
+        try:
+            cwd = (path.parent.parent / ".project_root").read_text().strip()
+        except OSError:
+            cwd = ""
+        return {"id": words(head.get("sessionId")) or path.stem, "title": "", "cwd": cwd, "script": head.get("kind", "main") != "main"}
 
     def load(self, path):
         """Older versions kept one object, newer ones a line for each message and for each change to the head."""
-        try:
-            text = path.read_text()
-            if path.suffix == ".json":
-                head = json.loads(text)
-                return head, head.get("messages") or []
-            head, messages = {}, {}
-            for line in text.splitlines():
-                entry = json.loads(line)
-                if "sessionId" in entry:
-                    head = entry
-                elif entry.get("id"):
-                    messages[entry["id"]] = entry  # a later line with the same id replaces it
-            return head, list(messages.values())
-        except (OSError, ValueError, AttributeError):
-            return {}, []
+        text = path.read_text()
+        if path.suffix == ".json":
+            head = json.loads(text)
+            if not isinstance(head, dict):
+                raise ValueError("not a chat")
+            messages = head.get("messages")
+            return head, [one for one in messages if isinstance(one, dict)] if isinstance(messages, list) else []
+        head, messages = {}, {}
+        for entry in map(parsed, text.split("\n")):  # the last line may still be half written
+            if "sessionId" in entry:
+                head = entry
+            elif words(entry.get("id")):
+                messages[entry["id"]] = entry  # a later line with the same id replaces it
+        return head, list(messages.values())
 
     def read(self, path, start):
         for message in self.load(Path(path))[1]:
@@ -352,10 +373,11 @@ class OpenCode:
             "SELECT message.data AS message, part.data AS part, part.time_created AS at FROM part"
             f" JOIN message ON message.id = part.message_id WHERE part.session_id = '{id_}' ORDER BY part.id",
         ):
-            part, role = json.loads(row["part"]), json.loads(row["message"]).get("role")
+            part, role = parsed(row["part"]), parsed(row["message"]).get("role")
             last = row["at"]
-            if part.get("type") == "text" and not part.get("synthetic") and part.get("text", "").strip():
-                yield 0, role, seconds(row["at"]), part["text"].strip()
+            text = words(part.get("text")).strip()
+            if text and part.get("type") == "text" and not part.get("synthetic") and role in ("user", "assistant"):
+                yield 0, role, seconds(row["at"]), text
         yield last, None, None, None
 
     def resume(self, chat):

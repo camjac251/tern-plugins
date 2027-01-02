@@ -1,4 +1,5 @@
 import json
+import os
 import sqlite3
 import subprocess
 import sys
@@ -10,7 +11,7 @@ SCRIPT = Path(__file__).parents[1] / "history.py"
 AT = "2026-01-01T10:00:00.000Z"
 
 
-class History(unittest.TestCase):
+class Chats(unittest.TestCase):
     def setUp(self):
         # Not under /tmp: chats there are left out on purpose.
         folder = tempfile.TemporaryDirectory(dir=Path(__file__).parent)
@@ -62,7 +63,7 @@ class History(unittest.TestCase):
 
     def codex(self, id_, cwd, *said):
         path = self.lines(
-            f".codex/sessions/{id_}.jsonl",
+            ".codex/sessions/rollout.jsonl",
             [
                 {
                     "timestamp": AT,
@@ -84,6 +85,8 @@ class History(unittest.TestCase):
     def found(self, **args):
         return [row["id"] for row in self.ask("find", **args)["rows"]]
 
+
+class History(Chats):
     def test_a_folder_inside_a_repository_belongs_to_it(self):
         (self.home / "code/recipe-site/.git").mkdir(parents=True)
         (self.home / "code/recipe-site/.git/HEAD").write_text("ref: refs/heads/main\n")
@@ -100,7 +103,8 @@ class History(unittest.TestCase):
         self.omp("one", self.home / "elsewhere/fix", "hello")
         row = self.ask("read")["rows"][0]
         self.assertEqual((row["project"], row["branch"], row["worktree"]), ("recipe-site", "fix/start", True))
-        self.assertEqual(self.ask("show", id="one")["main"], "~/code/recipe-site")
+        shown = self.ask("show", id="one")
+        self.assertEqual((shown["main"], shown["branch"], shown["now"]), ("~/code/recipe-site", None, "fix/start"))
 
     def test_a_home_folder_kept_in_git_is_not_a_project(self):
         (self.home / ".git").mkdir()
@@ -158,6 +162,146 @@ class History(unittest.TestCase):
         self.ask("read")
         self.ask("resume", id="two", how="own")
         self.assertTrue((self.home / "ran").read_text().strip().endswith("claude --resume two"))
+
+
+class OddFiles(Chats):
+    """The files belong to other programs, so anything can be in them."""
+
+    def test_a_line_in_an_unknown_shape_costs_only_that_line(self):
+        path = self.omp("one", self.home / "a", "water the plants")
+        head, rest = path.read_text().split("\n", 1)
+        odd = ["null", "[]", "7", "{", '{"type":"message","message":"text"}', '{"type":"message","message":{"role":"user","content":7}}']
+        path.write_text("\n".join([odd[0], head, *odd, '{"type":"message","message":{"role":"user","content":"half \\ud83d"}}', rest]))
+        two = self.claude("two", self.home / "a", "fix the login")
+        two.write_text("null\n[1]\n" + two.read_text())
+        answer = self.ask("read")
+        self.assertEqual({row["id"]: row["name"] for row in answer["rows"]}, {"one": "one", "two": "fix the login"})
+        self.assertEqual((answer["left"], answer["unread"]), (0, {"chats": 0, "tools": []}))
+        self.assertEqual((self.found(query="water plants"), self.found(query="half")), (["one"], ["one"]))
+
+    @unittest.skipIf(os.geteuid() == 0, "root can read everything")
+    def test_a_chat_that_cannot_be_read_is_told_and_read_once_it_can_be(self):
+        self.omp("one", self.home / "a", "water the plants").chmod(0)
+        self.claude("two", self.home / "a", "fix the login")
+        answer = self.ask("read")
+        self.assertEqual((answer["left"], answer["unread"]["chats"], self.found(query="login")), (0, 1, ["two"]))
+        self.assertTrue(self.ask("show", id="one")["missed"])
+        (self.home / ".omp/agent/sessions/x/2026_one.jsonl").chmod(0o600)
+        answer = self.ask("read")
+        self.assertEqual((answer["unread"]["chats"], self.found(query="plants")), (0, ["one"]))
+        self.assertEqual(next(row["name"] for row in answer["rows"] if row["id"] == "one"), "one")
+
+    def test_a_tool_that_cannot_be_listed_keeps_its_chats(self):
+        self.codex("four", self.home / "a", ("user", "plant tomatoes"))
+        self.ask("read")
+        (self.home / ".codex/state_6.sqlite").write_text("not a database")
+        self.omp("one", self.home / "a", "hello")
+        answer = self.ask("read")
+        self.assertEqual(answer["unread"]["tools"], ["codex"])
+        self.assertEqual((self.found(query="tomatoes"), self.found(query="hello")), (["four"], ["one"]))
+
+    def test_a_gemini_chat_that_is_half_written_keeps_what_was_known(self):
+        path = self.home / ".gemini/tmp/x/chats/session-1.json"
+        path.parent.mkdir(parents=True)
+        whole = json.dumps({"sessionId": "five", "messages": [{"type": "user", "timestamp": AT, "content": "bake bread"}]})
+        path.write_text(whole)
+        self.ask("read")
+        path.write_text(whole[:-9])
+        answer = self.ask("read")
+        self.assertEqual((answer["left"], answer["unread"]["chats"], self.found(query="bread")), (0, 1, ["five"]))
+        path.write_text(whole.replace("bread", "fresh bread"))
+        self.assertEqual((self.ask("read")["unread"]["chats"], self.found(query="fresh")), (0, ["five"]))
+
+    def test_a_gemini_chat_survives_a_half_written_last_line(self):
+        lines = [{"sessionId": "six"}, {"id": "a", "type": "user", "content": "bake\u2028bread"}]
+        path = self.home / ".gemini/tmp/x/chats/session-2.jsonl"
+        path.parent.mkdir(parents=True)
+        path.write_text("".join(json.dumps(line, ensure_ascii=False) + "\n" for line in lines) + '{"id": "b", "typ')
+        self.ask("read")
+        self.assertEqual(self.found(query="bread"), ["six"])
+
+    def test_what_a_chat_gains_while_it_is_read_is_read_next(self):
+        path = self.omp("one", self.home / "a", "first")
+        more = json.dumps({"type": "message", "message": {"role": "user", "content": "second"}}, separators=(",", ":"))
+        script = (
+            "import history as h; db = h.connect(); h.names(db); chat = h.behind(db)[0]\n"
+            f"h.read_on(db, chat); db.execute('UPDATE chats SET done = ?', ('',)); db.commit()\n"
+            f"open({str(path)!r}, 'a').write({more!r} + chr(10)); h.names(db); h.read_on(db, chat); print(len(h.behind(db)))"
+        )
+        env = {**self.env, "PYTHONPATH": str(SCRIPT.parent)}
+        done = subprocess.run([sys.executable, "-c", script], env=env, capture_output=True, text=True, check=True)
+        self.assertEqual(done.stdout.strip(), "1")
+
+    def test_an_id_that_is_a_path_reaches_no_other_file(self):
+        mine = self.lines("mine.jsonl", [{"keep": "me"}])
+        (self.home / ".local/state/chat-history/copies").mkdir(parents=True)  # where an older version made its copies
+        self.program("omp", "exit 1")
+        self.codex("../../../../mine", self.home / "a", ("user", "plant tomatoes"))
+        self.ask("read")
+        self.ask("resume", id="../../../../mine")
+        self.assertEqual(mine.read_text(), '{"keep":"me"}\n')
+
+
+class Opening(Chats):
+    COPIES = "\n".join(
+        (
+            'echo "$3" >> ~/copied; cat "$3" > ~/given; mkdir -p ~/.omp/agent/sessions/x; to=~/.omp/agent/sessions/x/2026_copy.jsonl',
+            'echo \'{"type":"session","id":"copy","cwd":"/gone","title":"A title"}\' > $to; echo $to',
+        )
+    )
+
+    def ran(self):
+        file = self.home / "ran"
+        return file.read_text().splitlines() if file.exists() else []
+
+    def test_a_copy_has_everything_and_is_made_once_also_before_anything_was_read(self):
+        self.program("omp", self.COPIES)
+        self.codex("four", self.home / "a", ("user", "plant tomatoes"))
+        self.ask("names")
+        self.assertEqual(self.ask("resume", id="four"), {"pane": 7})
+        self.assertIn("plant tomatoes", (self.home / "given").read_text())
+        self.assertEqual(self.ask("resume", id="four"), {"pane": 7})
+        self.assertEqual(len((self.home / "copied").read_text().splitlines()), 1)
+        self.assertEqual([line.rsplit(" ", 1)[1] for line in self.ran()], ["copy", "copy"])
+        self.assertFalse(Path((self.home / "copied").read_text().strip()).parent.exists())
+
+    def test_a_copy_that_fails_says_why_and_opens_nothing(self):
+        self.program("omp", "echo 'No room left.' >&2; exit 1")
+        self.codex("four", self.home / "a", ("user", "plant tomatoes"))
+        self.ask("names")
+        self.assertEqual(self.ask("resume", id="four"), {"error": "No room left."})
+        self.assertEqual(self.ran(), [])
+
+    def test_a_chat_that_is_open_is_never_opened_again(self):
+        """Also when Tern only knows how it was started: with the start of its id, or for Pi with its file."""
+        id_ = "01a2c46c-aa5f-71be-a84e-24e70b65a76a"
+        self.omp(id_, self.home / "a", "hello")
+        pi = self.lines(".pi/agent/sessions/x/2026_seven.jsonl", [{"type": "message", "message": {"role": "user", "content": "hi"}}])
+        open_ = [{"id": 3, "command": "omp -r 01a2c46c"}, {"id": 4, "command": f"pi --session {pi}"}]
+        self.program("tern", f"case $1 in inspect) echo '{json.dumps(open_)}';; new) echo \"$*\" >> ~/ran;; esac")
+        self.ask("read")
+        self.assertEqual(self.ask("resume", id=id_), {"pane": 3})
+        self.assertEqual(self.ask("resume", id="seven", how="own"), {"pane": 4})
+        self.assertEqual(self.ran(), [])
+        self.assertEqual({row["id"]: row["pane"] for row in self.ask("find")["rows"]}, {id_: 3, "seven": 4})
+
+    def test_a_chat_lookout_is_opening_is_left_to_it(self):
+        self.omp("one", self.home / "a", "hello")
+        self.ask("read")
+        door = self.home / ".local/state/tern-plugins/opening/one"
+        door.mkdir(parents=True)
+        self.assertIn("error", self.ask("resume", id="one"))
+        self.assertEqual(self.ran(), [])
+        os.utime(door, (1, 1))  # left behind by a program that was stopped
+        self.assertEqual(self.ask("resume", id="one"), {"pane": 7})
+        self.assertFalse(door.exists())
+
+    def test_a_search_in_one_tool_is_not_crowded_out_by_the_others(self):
+        for n in range(210):
+            self.omp(f"omp{n}", self.home / "a", "zebra")
+        self.codex("four", self.home / "a", ("user", "a zebra between very many other words " + "and more " * 50))
+        self.ask("read", **{"for": 60})
+        self.assertEqual(self.found(query="zebra", tool="codex"), ["four"])
 
 
 if __name__ == "__main__":
