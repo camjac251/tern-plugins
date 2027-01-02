@@ -200,6 +200,21 @@ class OddFiles(Chats):
         self.assertEqual(answer["unread"]["tools"], ["codex"])
         self.assertEqual((self.found(query="tomatoes"), self.found(query="hello")), (["four"], ["one"]))
 
+    def test_a_folder_with_an_odd_git_file_is_still_listed(self):
+        (self.home / "a").mkdir()
+        (self.home / "a/.git").write_bytes(b"gitdir: \xff\xfe")
+        self.omp("one", self.home / "a", "hello")
+        self.assertEqual([row["project"] for row in self.ask("read")["rows"]], ["a"])
+
+    @unittest.skipIf(os.geteuid() == 0, "root can read everything")
+    def test_chats_in_a_folder_that_cannot_be_opened_just_now_stay_known(self):
+        folder = self.omp("one", self.home / "a", "water the plants").parent
+        self.ask("read")
+        folder.chmod(0)
+        self.addCleanup(folder.chmod, 0o700)
+        self.ask("read")
+        self.assertEqual(self.found(query="plants"), ["one"])
+
     def test_a_gemini_chat_that_is_half_written_keeps_what_was_known(self):
         path = self.home / ".gemini/tmp/x/chats/session-1.json"
         path.parent.mkdir(parents=True)
@@ -250,6 +265,9 @@ class Opening(Chats):
         )
     )
 
+    def tabs(self, *panes):
+        self.program("tern", f"case $1 in inspect) echo '{json.dumps(panes)}';; new) echo \"$*\" >> ~/ran;; esac")
+
     def ran(self):
         file = self.home / "ran"
         return file.read_text().splitlines() if file.exists() else []
@@ -277,24 +295,47 @@ class Opening(Chats):
         id_ = "01a2c46c-aa5f-71be-a84e-24e70b65a76a"
         self.omp(id_, self.home / "a", "hello")
         pi = self.lines(".pi/agent/sessions/x/2026_seven.jsonl", [{"type": "message", "message": {"role": "user", "content": "hi"}}])
-        open_ = [{"id": 3, "command": "omp -r 01a2c46c"}, {"id": 4, "command": f"pi --session {pi}"}]
-        self.program("tern", f"case $1 in inspect) echo '{json.dumps(open_)}';; new) echo \"$*\" >> ~/ran;; esac")
+        self.tabs({"id": 3, "command": "omp -r 01a2c46c"}, {"id": 4, "command": f"pi --session {pi}"})
         self.ask("read")
         self.assertEqual(self.ask("resume", id=id_), {"pane": 3})
         self.assertEqual(self.ask("resume", id="seven", how="own"), {"pane": 4})
         self.assertEqual(self.ran(), [])
         self.assertEqual({row["id"]: row["pane"] for row in self.ask("find")["rows"]}, {id_: 3, "seven": 4})
+        # Two that begin alike: which of them it is can't be told.
+        self.omp("01a2c46c-other", self.home / "a", "hello")
+        self.assertEqual([row["pane"] for row in self.ask("names")["rows"] if row["tool"] == "omp"], [None, None])
 
-    def test_a_chat_lookout_is_opening_is_left_to_it(self):
+    def test_a_chat_lookout_is_opening_is_not_opened_again(self):
         self.omp("one", self.home / "a", "hello")
         self.ask("read")
-        door = self.home / ".local/state/tern-plugins/opening/one"
-        door.mkdir(parents=True)
-        self.assertIn("error", self.ask("resume", id="one"))
+        lock = self.home / ".local/state/tern-plugins/opening.sqlite"
+        lock.parent.mkdir()
+        other = sqlite3.connect(lock, isolation_level=None)
+        self.addCleanup(other.close)
+        other.execute("BEGIN IMMEDIATE")
+        mine = subprocess.Popen([sys.executable, SCRIPT, "resume", '{"id": "one"}'], env=self.env, stdout=subprocess.PIPE, text=True)
+        with self.assertRaises(subprocess.TimeoutExpired):
+            mine.wait(1)
+        self.tabs({"id": 3, "command": "omp -r one-and-only"}, {"id": 5, "omp_session_file": "/x/2026_one.jsonl"})
+        other.execute("ROLLBACK")
+        self.assertEqual(json.loads(mine.communicate(timeout=20)[0]), {"pane": 5})
         self.assertEqual(self.ran(), [])
-        os.utime(door, (1, 1))  # left behind by a program that was stopped
-        self.assertEqual(self.ask("resume", id="one"), {"pane": 7})
-        self.assertFalse(door.exists())
+
+    def test_a_copy_is_made_anew_once_the_chat_went_on_without_it(self):
+        """Also when you went on in the copy later than that: what the chat gained isn't in there."""
+        self.program("omp", self.COPIES.replace("2026_copy", "2026_copy$(wc -l < ~/copied)"))
+        self.codex("four", self.home / "a", ("user", "plant tomatoes"))
+        self.ask("names")
+        self.ask("resume", id="four")
+        new = {"role": "user", "content": [{"type": "input_text", "text": "and some beans"}]}
+        later = {"timestamp": "2026-01-02T10:00:00.000Z", "type": "response_item", "payload": {"type": "message", **new}}
+        self.lines(".codex/sessions/rollout.jsonl", [later])
+        said = {"type": "message", "timestamp": "2026-01-03T10:00:00.000Z", "message": {"role": "user", "content": "thanks"}}
+        self.lines(".omp/agent/sessions/x/2026_copy1.jsonl", [said])
+        self.ask("read")
+        self.ask("resume", id="four")
+        self.assertIn("beans", (self.home / "given").read_text())
+        self.assertEqual([line.rsplit(" ", 1)[1] for line in self.ran()], ["copy1", "copy2"])
 
     def test_a_search_in_one_tool_is_not_crowded_out_by_the_others(self):
         for n in range(210):

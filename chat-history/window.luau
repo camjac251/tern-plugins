@@ -10,12 +10,15 @@ local function arrive(cx, host, tries)
 	end)
 end
 
--- Opens the page on the first of `hosts` that has chats to show.
-local function try(cx, hosts, i)
+-- Opens the page on the first of `hosts` that has chats to show. `silent` is one that gave no answer.
+local function try(cx, hosts, i, silent)
 	local host = hosts[i]
+	if not host and silent then
+		return cx:toast("error", "Couldn't open History", `{silent} didn't answer. If Chat History is installed there, try again in a moment.`)
+	end
 	if not host then return cx:toast("info", "No chats found", "Chat History needs a connected Linux or macOS machine that has this plugin.") end
-	cx.hosts:send(host.id, { op = "has" }, { timeout_ms = 5000 }):next(function(has, _, later)
-		if has ~= true then return try(later, hosts, i + 1) end
+	cx.hosts:send(host.id, { op = "has" }, { timeout_ms = 5000 }):next(function(has, err, later)
+		if has ~= true then return try(later, hosts, i + 1, if err then host.name else silent) end
 		if later.hosts:current().id ~= host.id then later.hosts:switch(host.id) end
 		arrive(later, host, 50)
 	end)

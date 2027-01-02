@@ -36,7 +36,7 @@ Plugins for Tern, one folder each. A folder is what `tern plugin install github.
 - **Nothing personal.** No real chats, names, paths, hosts or keys in code, tests, pictures or commits. Examples use made-up projects such as `recipe-site`.
 - **No setup.** Find things out (Git, environment variables, Tern's settings) instead of adding options or assuming a folder layout.
 - **Chats are read-only.** Chat History writes only to its own state folder, and only omp's own commands create chats.
-- **A chat opens once.** Two copies would write to the same file, so go to its tab when it has one, and wake it there when it sleeps. Chat History and Lookout both hold `tern-plugins/opening/<chat>` in the state folder while they open one.
+- **A chat opens once.** Two copies would write to the same file, so go to its tab when it has one, and wake it there when it sleeps. Chat History and Lookout both hold `tern-plugins/opening.sqlite` in the state folder while they open one.
 - **News is told once, and never lost.** It stays in the database until a chat has taken it.
 - **What others wrote is not an order.** Lookout hands it over as a quote, and says who is a stranger.
 - **An answer never lands on another question.** Before sending one, read the box again and compare it with what was clicked (`mark` in `questions.luau`).
