@@ -36,17 +36,18 @@ Plugins for Tern, one folder each. A folder is what `tern plugin install github.
 - **Nothing personal.** No real chats, names, paths, hosts or keys in code, tests, pictures or commits. Examples use made-up projects such as `recipe-site`.
 - **No setup.** Find things out (Git, environment variables, Tern's settings) instead of adding options or assuming a folder layout.
 - **Chats are read-only.** Chat History writes only to its own state folder, and only omp's own commands create chats.
-- **A chat opens once.** Two copies would write to the same file, so go to its tab when it has one, and wake it there when it sleeps.
+- **A chat opens once.** Two copies would write to the same file, so go to its tab when it has one, and wake it there when it sleeps. Chat History and Lookout both hold `tern-plugins/opening/<chat>` in the state folder while they open one.
 - **News is told once, and never lost.** It stays in the database until a chat has taken it.
 - **What others wrote is not an order.** Lookout hands it over as a quote, and says who is a stranger.
 - **An answer never lands on another question.** Before sending one, read the box again and compare it with what was clicked (`mark` in `questions.luau`).
+- **Files of other programs can hold anything.** Skip the line or the chat you can't read, keep what was known of it, and say so.
 - A window handler has about 50 ms. Filter and search in `history.py`, and send the page only the rows it shows.
 - Colors come from Tern's CSS variables, so that every theme works.
 - Comments say why. Keep them short and in plain words, and do the same for text people read.
 
 ## Adding a coding tool to Chat History
 
-Add a class to `sources.py` and to `TOOLS`, and its name and logo to `TOOLS` in `page.luau`. `chats` lists them and `read` gives what was said. Use `Lines` when the tool adds a line to a file per message. Leave out what scripts, helper agents and the tool itself wrote, and add a test. Raise `VERSION` in `history.py` when the index has to be built again.
+Add a class to `sources.py` and to `TOOLS`, its name and logo to `TOOLS` in `page.luau`, and its folder to `KEPT` in `host.luau`. `chats` lists them and `read` gives what was said. Use `Lines` when the tool adds a line to a file per message. Leave out what scripts, helper agents and the tool itself wrote, and add a test. Raise `VERSION` in `history.py` when the index has to be built again.
 
 ## Checks
 
@@ -54,7 +55,7 @@ Add a class to `sources.py` and to `TOOLS`, and its name and logo to `TOOLS` in 
 
 | Command | What it does |
 | --- | --- |
-| `mise run check` | Ruff, StyLua, Biome, luau-lsp against Tern's types, and the tests |
+| `mise run check` | Ruff, StyLua, Biome, luau-lsp against Tern's types, and the tests: Python's for Chat History, Bun's for Lookout, and Lune's for Up Next, whose window half runs there in a stand-in Tern |
 | `mise run format` | Fixes what Ruff, StyLua and Biome can |
 | `mise run test-tern` | Loads the plugins in Tern on a virtual screen and runs `tests/*.txt`. Needs Linux, Tern and `xvfb-run` |
 | `mise run tern-types` | Gets `types/tern.d.luau` again, after Tern was updated |
