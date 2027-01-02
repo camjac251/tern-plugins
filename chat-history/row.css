@@ -7,3 +7,11 @@
 .past:hover .icon { color: inherit; }
 .what { flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .keys { flex: none; font-size: 11px; color: var(--t3); }
+
+/* In the drawer of Tern's phone layout it is a row like the others there. A phone has no keys to press. */
+@media (max-width: 600px) {
+	:scope { padding: 0; }
+	.past { gap: 16px; min-height: 48px; padding: 0; border-radius: 0; font-size: 16px; line-height: 21px; letter-spacing: -.02em; color: var(--t1); }
+	.icon { display: grid; place-items: center; width: 28px; height: 21px; }
+	.keys { display: none; }
+}
