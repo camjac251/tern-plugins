@@ -367,7 +367,7 @@ def search(db, query, paths):
         else ()
     ):
         if passage is not None:
-            found[id_] = " ".join(passage.split())
+            found.setdefault(id_, " ".join(passage.split()))  # SQLite can be a row ahead
             if len(found) == FOUND:
                 break
     return found

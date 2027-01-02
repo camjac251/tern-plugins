@@ -1,7 +1,7 @@
 schema = 1
 id = "chat-history"
 name = "Chat History"
-version = "1.1.0"
+version = "1.1.1"
 description = "Every chat you had with your coding tools: search what was said, see where it was, and go on with it in a tab."
 icon = "history"
 host = "host.luau"
